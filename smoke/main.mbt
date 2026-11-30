@@ -85,7 +85,7 @@ fn main {
     let target = device.create_texture(width, height)
     let vs = device.create_shader(smoke_wgsl)
     let fs = device.create_shader(smoke_wgsl)
-    let pipeline = device.create_render_pipeline(vs, fs)
+    let pipeline = device.create_render_pipeline(vs, Some(fs))
     let cmd = device.create_command_list()
     cmd.begin_pass(target, r=0.1, g=0.2, b=0.4, a=1.0)
     cmd.set_pipeline(pipeline)

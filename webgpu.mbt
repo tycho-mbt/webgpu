@@ -110,6 +110,12 @@ extern "c" fn render_pipeline_create_ffi(
   stride_count : Int,
   attrs : FixedArray[Int],
   attr_count : Int,
+  sample_count : Int,
+  depth_format : Int,
+  depth_write : Bool,
+  depth_compare : Int,
+  depth_bias : Int,
+  depth_bias_slope : Double,
 ) -> UInt64 = "tycho_wgpu_render_pipeline_create"
 
 extern "c" fn pipeline_destroy_ffi(pipeline : UInt64) = "tycho_wgpu_pipeline_destroy"
@@ -157,6 +163,9 @@ extern "c" fn cmd_begin_pass_ffi(
   g : Double,
   b : Double,
   a : Double,
+  depth_texture : UInt64,
+  depth_load_op : Int,
+  depth_clear : Double,
 ) -> Int32 = "tycho_wgpu_cmd_begin_pass"
 
 extern "c" fn cmd_set_pipeline_ffi(cmd : UInt64, pipeline : UInt64) = "tycho_wgpu_cmd_set_pipeline"
@@ -575,22 +584,42 @@ pub struct Pipeline {
 }
 
 ///|
-/// A graphics pipeline with one colour target and no vertex buffers (the M0
-/// shape; vertex layouts, depth and blending arrive with the RHI integration).
-/// The bind group layout is WebGPU's automatic layout, derived from the WGSL
+/// A graphics pipeline: one colour target, optional depth/stencil state and an
+/// optional fragment stage.
+///
+/// `fs` is `None` for a depth-only pipeline (a shadow-style pass that writes depth
+/// and no colour), which is how WebGPU spells a missing fragment module. The bind
+/// group layout is WebGPU's automatic layout, derived from the WGSL
 /// `@group`/`@binding` declarations.
 pub fn Device::create_render_pipeline(
   self : Device,
   vs : Shader,
-  fs : Shader,
+  fs : Shader?,
   vs_entry? : String = "vs_main",
   fs_entry? : String = "fs_main",
   format? : TextureFormat = TextureFormat::RGBA8,
   topology? : Topology = Topology::TriangleList,
   vertex_layouts? : Array[VertexBufferLayout] = [],
+  samples? : Int = 1,
+  depth_format? : TextureFormat? = None,
+  depth_write? : Bool = false,
+  depth_compare? : CompareOp = CompareOp::Always,
+  depth_bias? : Int = 0,
+  depth_bias_slope? : Double = 0.0,
 ) -> Pipeline raise WgpuError {
+  if samples != 1 && samples != 4 {
+    raise WgpuError::InvalidArgument("WebGPU accepts 1 or 4 samples per pixel")
+  }
+  let fs_handle = match fs {
+    Some(shader) => shader.handle
+    None => (0 : UInt64)
+  }
   let vs_name = @utf8.encode(vs_entry)
   let fs_name = @utf8.encode(fs_entry)
+  let depth_code = match depth_format {
+    Some(format) => format.code()
+    None => -1
+  }
   let strides = FixedArray::make(vertex_layouts.length(), 0)
   let mut attr_count = 0
   for i = 0; i < vertex_layouts.length(); i = i + 1 {
@@ -614,7 +643,7 @@ pub fn Device::create_render_pipeline(
   let handle = render_pipeline_create_ffi(
     self.handle,
     vs.handle,
-    fs.handle,
+    fs_handle,
     vs_name,
     vs_name.length(),
     fs_name,
@@ -625,6 +654,12 @@ pub fn Device::create_render_pipeline(
     strides.length(),
     attrs,
     cursor,
+    samples,
+    depth_code,
+    depth_write,
+    depth_compare.code(),
+    depth_bias,
+    depth_bias_slope,
   )
   if handle == (0 : UInt64) {
     raise WgpuError::PipelineFailed(last_error())
@@ -1133,7 +1168,11 @@ pub fn LoadOp::code(self : LoadOp) -> Int {
 
 ///|
 /// Begins a render pass on `target`; `Clear` fills it with `(r, g, b, a)`, `Load`
-/// keeps the previous contents. The attachment is always stored at the end.
+/// keeps the previous contents. The colour attachment is always stored at the end.
+///
+/// `depth` adds a depth/stencil attachment to the same pass; it has to be the
+/// texture the pipeline declared, and its contents are cleared to `depth_clear`
+/// unless `depth_load_op` is `Load`.
 pub fn CommandList::begin_pass(
   self : CommandList,
   target : Texture,
@@ -1142,8 +1181,26 @@ pub fn CommandList::begin_pass(
   g? : Double = 0.0,
   b? : Double = 0.0,
   a? : Double = 1.0,
+  depth? : Texture? = None,
+  depth_load_op? : LoadOp = LoadOp::Clear,
+  depth_clear? : Double = 1.0,
 ) -> Unit raise WgpuError {
-  if cmd_begin_pass_ffi(self.handle, target.handle, load_op.code(), r, g, b, a) == 0 {
+  let depth_handle = match depth {
+    Some(texture) => texture.handle
+    None => (0 : UInt64)
+  }
+  if cmd_begin_pass_ffi(
+    self.handle,
+    target.handle,
+    load_op.code(),
+    r,
+    g,
+    b,
+    a,
+    depth_handle,
+    depth_load_op.code(),
+    depth_clear,
+  ) == 0 {
     raise WgpuError::CommandFailed(last_error())
   }
 }

@@ -366,6 +366,24 @@ static WGPUTextureFormat tycho_format(int32_t code) {
   }
 }
 
+// The RHI CompareOp ordinal (0 Never .. 7 Always), shared by samplers and the
+// depth/stencil state.
+static WGPUCompareFunction tycho_compare_function(int32_t code) {
+  static const WGPUCompareFunction table[] = {
+    WGPUCompareFunction_Never,        WGPUCompareFunction_Less,
+    WGPUCompareFunction_Equal,        WGPUCompareFunction_LessEqual,
+    WGPUCompareFunction_Greater,      WGPUCompareFunction_NotEqual,
+    WGPUCompareFunction_GreaterEqual, WGPUCompareFunction_Always,
+  };
+  return (code >= 0 && code < 8) ? table[code] : WGPUCompareFunction_Always;
+}
+
+// Formats with a stencil aspect need stencil load/store ops in a pass even when
+// nothing writes the stencil.
+static int tycho_format_has_stencil(int32_t code) {
+  return code == 9;
+}
+
 static WGPUPrimitiveTopology tycho_topology(int32_t code) {
   switch (code) {
     case 1: return WGPUPrimitiveTopology_TriangleStrip;
@@ -753,6 +771,7 @@ typedef struct TychoWgpuCmd {
   WGPUCommandEncoder encoder;
   WGPURenderPassEncoder pass;
   WGPUTextureView view;
+  WGPUTextureView depth_view;
 } TychoWgpuCmd;
 
 static TychoWgpuShader *tycho_as_shader(uint64_t p) {
@@ -840,10 +859,14 @@ MOONBIT_FFI_EXPORT void tycho_wgpu_shader_destroy(uint64_t p) {
 // `strides[slot]` is the vertex stride of input slot `slot`; `attrs` packs five
 // int32 per attribute (location, vertex format code, slot, offset, step mode),
 // the same encoding the DX12 shim consumes for its input-element list.
+// `depth_format` is negative for "no depth attachment"; `depth_only` drops the
+// fragment stage (shadow-style passes write depth and nothing else).
 MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_render_pipeline_create(
   uint64_t dev_p, uint64_t vs_p, uint64_t fs_p, const uint8_t *vs_entry, int32_t vs_len,
   const uint8_t *fs_entry, int32_t fs_len, int32_t format_code, int32_t topology_code,
-  const int32_t *strides, int32_t stride_count, const int32_t *attrs, int32_t attr_count) {
+  const int32_t *strides, int32_t stride_count, const int32_t *attrs, int32_t attr_count,
+  int32_t sample_count, int32_t depth_format, int32_t depth_write, int32_t depth_compare,
+  int32_t depth_bias, float depth_bias_slope) {
   TychoWgpuDevice *st = tycho_as_device(dev_p);
   TychoWgpuShader *vs = tycho_as_shader(vs_p);
   TychoWgpuShader *fs = tycho_as_shader(fs_p);
@@ -851,6 +874,7 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_render_pipeline_create(
   WGPURenderPipelineDescriptor desc;
   WGPUColorTargetState target;
   WGPUFragmentState fragment;
+  WGPUDepthStencilState depth;
   WGPUVertexBufferLayout layouts[8];
   WGPUVertexAttribute attributes[64];
   size_t slot_count = 0;
@@ -858,8 +882,8 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_render_pipeline_create(
   int32_t slot;
   int32_t i;
 
-  if (!st || !vs || !fs) {
-    tycho_set_error("render_pipeline_create needs a device plus vertex and fragment shaders");
+  if (!st || !vs) {
+    tycho_set_error("render_pipeline_create needs a device and a vertex shader");
     return 0;
   }
   if (stride_count < 0 || stride_count > 8 || attr_count < 0 || attr_count > 64) {
@@ -917,10 +941,31 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_render_pipeline_create(
   desc.primitive.stripIndexFormat = WGPUIndexFormat_Undefined;
   desc.primitive.frontFace = WGPUFrontFace_CCW;
   desc.primitive.cullMode = WGPUCullMode_None;
-  desc.multisample.count = 1;
+  desc.multisample.count = sample_count > 1 ? (uint32_t)sample_count : 1u;
   desc.multisample.mask = 0xFFFFFFFFu;
   desc.multisample.alphaToCoverageEnabled = WGPU_FALSE;
-  desc.fragment = &fragment;
+  // A missing fragment module is how WebGPU says "depth only": no colour target
+  // is written at all.
+  desc.fragment = fs ? &fragment : NULL;
+  if (depth_format >= 0) {
+    memset(&depth, 0, sizeof depth);
+    depth.format = tycho_format(depth_format);
+    depth.depthWriteEnabled = depth_write ? WGPUOptionalBool_True : WGPUOptionalBool_False;
+    depth.depthCompare = tycho_compare_function(depth_compare);
+    // Stencil stays "always pass, keep" with a zero mask: a declared stencil
+    // aspect must still be described even when the pipeline never touches it.
+    depth.stencilFront.compare = WGPUCompareFunction_Always;
+    depth.stencilFront.failOp = WGPUStencilOperation_Keep;
+    depth.stencilFront.depthFailOp = WGPUStencilOperation_Keep;
+    depth.stencilFront.passOp = WGPUStencilOperation_Keep;
+    depth.stencilBack = depth.stencilFront;
+    depth.stencilReadMask = 0;
+    depth.stencilWriteMask = 0;
+    depth.depthBias = depth_bias;
+    depth.depthBiasSlopeScale = depth_bias_slope;
+    depth.depthBiasClamp = 1.0f;
+    desc.depthStencil = &depth;
+  }
 
   pipe->handle = g_api.DeviceCreateRenderPipeline(st->device, &desc);
   if (!pipe->handle) {
@@ -1107,12 +1152,16 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_cmd_create(uint64_t dev_p) {
   return (uint64_t)(uintptr_t)cmd;
 }
 
+// `depth_tex_p == 0` means the pass has no depth attachment. `depth_load_op` is 1
+// for load, anything else clears to `depth_clear`.
 MOONBIT_FFI_EXPORT int32_t tycho_wgpu_cmd_begin_pass(uint64_t cmd_p, uint64_t tex_p,
                                                      int32_t load_op, double r, double g, double b,
-                                                     double a) {
+                                                     double a, uint64_t depth_tex_p,
+                                                     int32_t depth_load_op, double depth_clear) {
   TychoWgpuCmd *cmd = tycho_as_cmd(cmd_p);
   TychoWgpuTexture *tex = tycho_as_texture(tex_p);
   WGPURenderPassColorAttachment attachment;
+  WGPURenderPassDepthStencilAttachment depth_attachment;
   WGPURenderPassDescriptor desc;
   if (!cmd || !tex || cmd->pass) return 0;
   cmd->view = g_api.TextureCreateView(tex->handle, NULL);
@@ -1136,9 +1185,45 @@ MOONBIT_FFI_EXPORT int32_t tycho_wgpu_cmd_begin_pass(uint64_t cmd_p, uint64_t te
   desc.label = tycho_sv("tycho pass");
   desc.colorAttachmentCount = 1;
   desc.colorAttachments = &attachment;
+  if (depth_tex_p != 0) {
+    TychoWgpuTexture *depth = tycho_as_texture(depth_tex_p);
+    if (!depth) {
+      tycho_set_error("begin_pass got a depth attachment that is not a texture");
+      g_api.TextureViewRelease(cmd->view);
+      cmd->view = NULL;
+      return 0;
+    }
+    cmd->depth_view = g_api.TextureCreateView(depth->handle, NULL);
+    if (!cmd->depth_view) {
+      tycho_set_error("wgpuTextureCreateView returned NULL for the depth attachment");
+      g_api.TextureViewRelease(cmd->view);
+      cmd->view = NULL;
+      return 0;
+    }
+    memset(&depth_attachment, 0, sizeof depth_attachment);
+    depth_attachment.view = cmd->depth_view;
+    depth_attachment.depthLoadOp = depth_load_op == 1 ? WGPULoadOp_Load : WGPULoadOp_Clear;
+    depth_attachment.depthStoreOp = WGPUStoreOp_Store;
+    depth_attachment.depthClearValue = (float)depth_clear;
+    depth_attachment.depthReadOnly = WGPU_FALSE;
+    if (tycho_format_has_stencil(depth->format)) {
+      depth_attachment.stencilLoadOp = WGPULoadOp_Clear;
+      depth_attachment.stencilStoreOp = WGPUStoreOp_Discard;
+      depth_attachment.stencilClearValue = 0;
+      depth_attachment.stencilReadOnly = WGPU_FALSE;
+    } else {
+      depth_attachment.stencilLoadOp = WGPULoadOp_Undefined;
+      depth_attachment.stencilStoreOp = WGPUStoreOp_Discard;
+    }
+    desc.depthStencilAttachment = &depth_attachment;
+  }
   cmd->pass = g_api.CommandEncoderBeginRenderPass(cmd->encoder, &desc);
   if (!cmd->pass) {
     tycho_set_error("wgpuCommandEncoderBeginRenderPass returned NULL");
+    if (cmd->depth_view) {
+      g_api.TextureViewRelease(cmd->depth_view);
+      cmd->depth_view = NULL;
+    }
     g_api.TextureViewRelease(cmd->view);
     cmd->view = NULL;
     return 0;
@@ -1169,6 +1254,10 @@ static void tycho_cmd_close_pass(TychoWgpuCmd *cmd) {
   if (cmd->view) {
     g_api.TextureViewRelease(cmd->view);
     cmd->view = NULL;
+  }
+  if (cmd->depth_view) {
+    g_api.TextureViewRelease(cmd->depth_view);
+    cmd->depth_view = NULL;
   }
 }
 
@@ -1355,12 +1444,6 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_sampler_create(uint64_t dev_p, int32_t ma
                                                       int32_t mipmap, int32_t address,
                                                       float min_lod, float max_lod,
                                                       float max_anisotropy, int32_t compare) {
-  static const WGPUCompareFunction compare_functions[] = {
-    WGPUCompareFunction_Never,        WGPUCompareFunction_Less,
-    WGPUCompareFunction_Equal,        WGPUCompareFunction_LessEqual,
-    WGPUCompareFunction_Greater,      WGPUCompareFunction_NotEqual,
-    WGPUCompareFunction_GreaterEqual, WGPUCompareFunction_Always,
-  };
   TychoWgpuDevice *st = tycho_as_device(dev_p);
   TychoWgpuSampler *sampler;
   WGPUSamplerDescriptor desc;
@@ -1377,7 +1460,7 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_sampler_create(uint64_t dev_p, int32_t ma
   desc.lodMinClamp = min_lod;
   desc.lodMaxClamp = max_lod;
   desc.maxAnisotropy = (uint16_t)(max_anisotropy > 1.0f ? max_anisotropy : 1.0f);
-  if (compare >= 0 && compare < 8) desc.compare = compare_functions[compare];
+  if (compare >= 0 && compare < 8) desc.compare = tycho_compare_function(compare);
 
   sampler = (TychoWgpuSampler *)calloc(1, sizeof *sampler);
   if (!sampler) return 0;
