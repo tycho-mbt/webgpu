@@ -84,6 +84,13 @@ extern "c" fn shader_create_ffi(
   len : Int,
 ) -> UInt64 = "tycho_wgpu_shader_create"
 
+#borrow(words)
+extern "c" fn shader_create_words_ffi(
+  device : UInt64,
+  words : FixedArray[UInt32],
+  word_count : Int,
+) -> UInt64 = "tycho_wgpu_shader_create_words"
+
 extern "c" fn shader_destroy_ffi(shader : UInt64) = "tycho_wgpu_shader_destroy"
 
 #borrow(vs_entry, fs_entry)
@@ -352,6 +359,40 @@ pub fn Device::create_shader(self : Device, wgsl : String) -> Shader raise WgpuE
     raise WgpuError::ShaderFailed(last_error())
   }
   { handle, }
+}
+
+///|
+/// Compiles a WGSL source that arrives as a raw word blob: the same
+/// `FixedArray[UInt32]` channel the RHI uses for SPIR-V on Vulkan and DXIL on
+/// DX12. The blob is UTF-8 text zero-padded to a 4-byte boundary; the stub reads
+/// up to the first NUL to recover the source length.
+pub fn Device::create_shader_from_words(
+  self : Device,
+  words : FixedArray[UInt32],
+) -> Shader raise WgpuError {
+  if words.length() == 0 {
+    raise WgpuError::InvalidArgument("the WGSL word blob is empty")
+  }
+  let handle = shader_create_words_ffi(self.handle, words, words.length())
+  if handle == (0 : UInt64) {
+    raise WgpuError::ShaderFailed(last_error())
+  }
+  { handle, }
+}
+
+///|
+/// Packs WGSL text into a `FixedArray[UInt32]` blob for embedding in generated
+/// `.mbt` files (little-endian words, zero padded to 4 bytes). This is what lets
+/// the RHI accept WGSL through `PipelineDesc` without a second shader type.
+pub fn wgsl_words(source : String) -> FixedArray[UInt32] {
+  let bytes = @utf8.encode(source)
+  let count = bytes.length()
+  let words = FixedArray::make((count + 3) / 4, (0 : UInt32))
+  for i = 0; i < count; i = i + 1 {
+    let shift = (i % 4) * 8
+    words[i / 4] = words[i / 4] | (bytes[i].to_uint() << shift)
+  }
+  words
 }
 
 ///|

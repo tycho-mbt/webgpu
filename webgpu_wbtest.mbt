@@ -32,6 +32,17 @@ test "topology codes are stable" {
 }
 
 ///|
+test "wgsl_words packs little-endian and zero pads to 4 bytes" {
+  let words = wgsl_words("abcde")
+  assert_eq(words.length(), 2)
+  assert_eq(words[0], (0x64636261 : UInt32))
+  assert_eq(words[1], (0x00000065 : UInt32))
+  // A blob whose length is already a multiple of 4 needs no extra word.
+  assert_eq(wgsl_words("abcd").length(), 1)
+  assert_eq(wgsl_words("").length(), 0)
+}
+
+///|
 test "texture usage flags are composable" {
   let usage = TextureUsage::render_attachment()
     .combine(TextureUsage::copy_src())

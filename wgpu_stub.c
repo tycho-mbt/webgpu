@@ -695,8 +695,7 @@ static TychoWgpuCmd *tycho_as_cmd(uint64_t p) {
   return (s && s->magic == TYCHO_WGPU_CMD_MAGIC) ? s : NULL;
 }
 
-MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_shader_create(uint64_t dev_p, const uint8_t *code,
-                                                     int32_t len) {
+static uint64_t tycho_shader_from_wgsl(uint64_t dev_p, const char *code, int32_t len) {
   TychoWgpuDevice *st = tycho_as_device(dev_p);
   TychoWgpuShader *shader;
   WGPUShaderModuleDescriptor desc;
@@ -710,7 +709,8 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_shader_create(uint64_t dev_p, const uint8
   memset(&wgsl, 0, sizeof wgsl);
   wgsl.chain.sType = WGPUSType_ShaderSourceWGSL;
   wgsl.chain.next = NULL;
-  wgsl.code = tycho_sv_len(code, len);
+  wgsl.code.data = code;
+  wgsl.code.length = (size_t)len;
   memset(&desc, 0, sizeof desc);
   desc.nextInChain = &wgsl.chain;
   desc.label = tycho_sv("tycho wgsl");
@@ -723,6 +723,30 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_shader_create(uint64_t dev_p, const uint8
   shader->magic = TYCHO_WGPU_SHADER_MAGIC;
   shader->device = st;
   return (uint64_t)(uintptr_t)shader;
+}
+
+MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_shader_create(uint64_t dev_p, const uint8_t *code,
+                                                     int32_t len) {
+  return tycho_shader_from_wgsl(dev_p, (const char *)code, len);
+}
+
+// Raw word blobs: the RHI carries shader artifacts as `FixedArray[UInt32]`
+// (SPIR-V words on Vulkan, DXIL words on DX12), so WGSL rides the same channel
+// as UTF-8 text padded with zeroes to a 4-byte boundary. Reading up to the first
+// NUL recovers the exact source length without threading a second length through
+// the RHI's descriptor types.
+MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_shader_create_words(uint64_t dev_p, const uint32_t *words,
+                                                           int32_t word_count) {
+  const char *text = (const char *)words;
+  size_t limit;
+  size_t len = 0;
+  if (!words || word_count <= 0) {
+    tycho_set_error("shader_create_words needs a non-empty word blob");
+    return 0;
+  }
+  limit = (size_t)word_count * 4u;
+  while (len < limit && text[len] != 0) len++;
+  return tycho_shader_from_wgsl(dev_p, text, (int32_t)len);
 }
 
 MOONBIT_FFI_EXPORT void tycho_wgpu_shader_destroy(uint64_t p) {
