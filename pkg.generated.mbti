@@ -23,6 +23,21 @@ pub suberror WgpuError {
 pub impl Show for WgpuError
 
 // Types and methods
+pub(all) enum AddressMode {
+  Repeat
+  ClampToEdge
+}
+pub fn AddressMode::code(Self) -> Int32
+
+pub(all) enum BindEntry {
+  Uniform(Int32, Buffer, Int32, Int32)
+  Texture(Int32, Texture)
+  Sampler(Int32, Sampler)
+}
+pub fn BindEntry::sampler(Int32, Sampler) -> Self
+pub fn BindEntry::texture(Int32, Texture) -> Self
+pub fn BindEntry::uniform(Int32, Buffer, offset? : Int32, size? : Int32) -> Self
+
 pub struct BindGroup {
   // private fields
 }
@@ -63,6 +78,18 @@ pub fn CommandList::set_index(Self, Buffer, IndexFormat, offset? : Int32, size? 
 pub fn CommandList::set_pipeline(Self, Pipeline) -> Unit
 pub fn CommandList::set_vertex(Self, Int32, Buffer, offset? : Int32) -> Unit raise WgpuError
 
+pub(all) enum CompareOp {
+  Never
+  Less
+  Equal
+  LessEqual
+  Greater
+  NotEqual
+  GreaterEqual
+  Always
+}
+pub fn CompareOp::code(Self) -> Int32
+
 pub struct Device {
   // private fields
 }
@@ -72,9 +99,11 @@ pub fn Device::create(String, validation? : Bool) -> Self raise WgpuError
 pub fn Device::create_buffer(Self, Int32, usage? : BufferUsage) -> Buffer raise WgpuError
 pub fn Device::create_command_list(Self) -> CommandList raise WgpuError
 pub fn Device::create_render_pipeline(Self, Shader, Shader, vs_entry? : String, fs_entry? : String, format? : TextureFormat, topology? : Topology, vertex_layouts? : Array[VertexBufferLayout]) -> Pipeline raise WgpuError
+pub fn Device::create_sampler(Self, desc? : SamplerDesc) -> Sampler raise WgpuError
 pub fn Device::create_shader(Self, String) -> Shader raise WgpuError
 pub fn Device::create_shader_from_words(Self, FixedArray[UInt32]) -> Shader raise WgpuError
 pub fn Device::create_texture(Self, Int32, Int32, format? : TextureFormat, usage? : TextureUsage) -> Texture raise WgpuError
+pub fn Device::create_texture_with_data(Self, Int32, Int32, format? : TextureFormat, usage? : TextureUsage, data? : Bytes) -> Texture raise WgpuError
 pub fn Device::destroy(Self) -> Unit
 pub fn Device::is_lost(Self) -> Bool
 pub fn Device::max_texture_dimension_2d(Self) -> Int32
@@ -82,6 +111,12 @@ pub fn Device::min_uniform_buffer_offset_alignment(Self) -> Int32
 pub fn Device::submit(Self, CommandList) -> Unit raise WgpuError
 pub fn Device::validation_errors(Self) -> Int32
 pub fn Device::wait_idle(Self) -> Bool
+
+pub(all) enum Filter {
+  Nearest
+  Linear
+}
+pub fn Filter::code(Self) -> Int32
 
 pub(all) enum IndexFormat {
   Uint16
@@ -98,7 +133,7 @@ pub fn LoadOp::code(Self) -> Int32
 pub struct Pipeline {
   // private fields
 }
-pub fn Pipeline::create_bind_group(Self, Array[UniformBinding]) -> BindGroup raise WgpuError
+pub fn Pipeline::create_bind_group(Self, Array[BindEntry]) -> BindGroup raise WgpuError
 pub fn Pipeline::destroy(Self) -> Unit
 
 pub(all) enum Platform {
@@ -114,6 +149,23 @@ pub(all) enum PresentMode {
   Immediate
 }
 pub fn PresentMode::code(Self) -> Int32
+
+pub struct Sampler {
+  // private fields
+}
+pub fn Sampler::destroy(Self) -> Unit
+
+pub(all) struct SamplerDesc {
+  mag : Filter
+  min : Filter
+  mipmap : Filter
+  address : AddressMode
+  min_lod : Float
+  max_lod : Float
+  anisotropy : Float
+  compare : CompareOp?
+}
+pub fn SamplerDesc::new(mag? : Filter, min? : Filter, mipmap? : Filter, address? : AddressMode, min_lod? : Float, max_lod? : Float, anisotropy? : Float, compare? : CompareOp) -> Self
 
 pub struct Shader {
   // private fields
@@ -179,14 +231,6 @@ pub(all) enum Topology {
   PointList
 }
 pub fn Topology::code(Self) -> Int32
-
-pub(all) struct UniformBinding {
-  binding : Int32
-  buffer : Buffer
-  offset : Int32
-  size : Int32
-}
-pub fn UniformBinding::new(Int32, Buffer, offset? : Int32, size? : Int32) -> Self
 
 pub(all) struct VertexAttribute {
   location : Int32

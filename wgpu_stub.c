@@ -115,6 +115,9 @@ typedef struct TychoWgpuApi {
   WGPUProcRenderPipelineGetBindGroupLayout RenderPipelineGetBindGroupLayout;
   WGPUProcDeviceCreateBindGroup DeviceCreateBindGroup;
   WGPUProcBindGroupLayoutRelease BindGroupLayoutRelease;
+  WGPUProcDeviceCreateSampler DeviceCreateSampler;
+  WGPUProcSamplerRelease SamplerRelease;
+  WGPUProcQueueWriteTexture QueueWriteTexture;
   WGPUProcBindGroupRelease BindGroupRelease;
   WGPUProcRenderPassEncoderRelease RenderPassEncoderRelease;
 } TychoWgpuApi;
@@ -210,6 +213,9 @@ static int32_t tycho_resolve(void) {
   TYCHO_REQUIRE(RenderPipelineGetBindGroupLayout, "wgpuRenderPipelineGetBindGroupLayout");
   TYCHO_REQUIRE(DeviceCreateBindGroup, "wgpuDeviceCreateBindGroup");
   TYCHO_REQUIRE(BindGroupLayoutRelease, "wgpuBindGroupLayoutRelease");
+  TYCHO_REQUIRE(DeviceCreateSampler, "wgpuDeviceCreateSampler");
+  TYCHO_REQUIRE(SamplerRelease, "wgpuSamplerRelease");
+  TYCHO_REQUIRE(QueueWriteTexture, "wgpuQueueWriteTexture");
   TYCHO_REQUIRE(BindGroupRelease, "wgpuBindGroupRelease");
   TYCHO_REQUIRE(RenderPassEncoderRelease, "wgpuRenderPassEncoderRelease");
   // Optional: only used to report a friendlier device name / limits.
@@ -733,6 +739,9 @@ typedef struct TychoWgpuTexture {
   int32_t height;
   int32_t format;
   int32_t usage;
+  /// Default view, created with the texture so sampled bindings do not need a
+  /// per-draw view. NULL for textures borrowed from a surface.
+  WGPUTextureView view;
   /// 0 for a texture borrowed from a surface (the surface keeps ownership), so
   /// destroying the wrapper frees only the wrapper.
   int32_t owned;
@@ -975,6 +984,13 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_texture_create(uint64_t dev_p, int32_t wi
   tex->format = format_code;
   tex->usage = usage_bits;
   tex->owned = 1;
+  tex->view = g_api.TextureCreateView(tex->handle, NULL);
+  if (!tex->view) {
+    g_api.TextureRelease(tex->handle);
+    tycho_set_error("wgpuTextureCreateView returned NULL");
+    free(tex);
+    return 0;
+  }
   return (uint64_t)(uintptr_t)tex;
 }
 
@@ -982,6 +998,7 @@ MOONBIT_FFI_EXPORT void tycho_wgpu_texture_destroy(uint64_t p) {
   TychoWgpuTexture *s = tycho_as_texture(p);
   if (!s) return;
   s->magic = 0;
+  if (s->view) g_api.TextureViewRelease(s->view);
   if (s->owned != 0) g_api.TextureRelease(s->handle);
   free(s);
 }
@@ -994,6 +1011,79 @@ MOONBIT_FFI_EXPORT int32_t tycho_wgpu_texture_width(uint64_t p) {
 MOONBIT_FFI_EXPORT int32_t tycho_wgpu_texture_height(uint64_t p) {
   TychoWgpuTexture *s = tycho_as_texture(p);
   return s ? s->height : 0;
+}
+
+// Creates a sampled 2D texture and fills it from tightly packed rows.
+// `queue.writeTexture` only demands a texel-aligned row pitch, unlike the
+// 256-byte pitch of a buffer-to-texture copy, so the caller's rows go straight in.
+MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_texture_create_uploaded(uint64_t dev_p, int32_t width,
+                                                              int32_t height,
+                                                              int32_t format_code,
+                                                              int32_t usage_bits,
+                                                              const uint8_t *data, int32_t len) {
+  TychoWgpuDevice *st = tycho_as_device(dev_p);
+  TychoWgpuTexture *tex;
+  WGPUTextureDescriptor desc;
+  WGPUTexelCopyTextureInfo destination;
+  WGPUTexelCopyBufferLayout layout;
+  WGPUExtent3D extent;
+  int32_t row_bytes;
+
+  if (!st || !data || width <= 0 || height <= 0) {
+    tycho_set_error("texture_create_uploaded needs a device, a size and pixel data");
+    return 0;
+  }
+  row_bytes = width * 4;
+  if (len < row_bytes * height) {
+    tycho_set_error("texture_create_uploaded got %d bytes for %dx%d RGBA8", len, width, height);
+    return 0;
+  }
+  memset(&desc, 0, sizeof desc);
+  desc.label = tycho_sv("tycho uploaded texture");
+  desc.usage = tycho_texture_usage(usage_bits) | WGPUTextureUsage_CopyDst;
+  desc.dimension = WGPUTextureDimension_2D;
+  desc.size.width = (uint32_t)width;
+  desc.size.height = (uint32_t)height;
+  desc.size.depthOrArrayLayers = 1;
+  desc.format = tycho_format(format_code);
+  desc.mipLevelCount = 1;
+  desc.sampleCount = 1;
+  tex = (TychoWgpuTexture *)calloc(1, sizeof *tex);
+  if (!tex) return 0;
+  tex->handle = g_api.DeviceCreateTexture(st->device, &desc);
+  if (!tex->handle) {
+    tycho_set_error("wgpuDeviceCreateTexture returned NULL");
+    free(tex);
+    return 0;
+  }
+  memset(&destination, 0, sizeof destination);
+  destination.texture = tex->handle;
+  destination.mipLevel = 0;
+  destination.aspect = WGPUTextureAspect_All;
+  memset(&layout, 0, sizeof layout);
+  layout.offset = 0;
+  layout.bytesPerRow = (uint32_t)row_bytes;
+  layout.rowsPerImage = (uint32_t)height;
+  memset(&extent, 0, sizeof extent);
+  extent.width = (uint32_t)width;
+  extent.height = (uint32_t)height;
+  extent.depthOrArrayLayers = 1;
+  g_api.QueueWriteTexture(st->queue, &destination, data, (size_t)len, &layout, &extent);
+  tex->magic = TYCHO_WGPU_TEXTURE_MAGIC;
+  tex->device = st;
+  tex->width = width;
+  tex->height = height;
+  tex->format = format_code;
+  tex->usage = usage_bits;
+  tex->owned = 1;
+  tex->view = g_api.TextureCreateView(tex->handle, NULL);
+  if (!tex->view) {
+    g_api.TextureRelease(tex->handle);
+    tycho_set_error("wgpuTextureCreateView returned NULL");
+    free(tex);
+    return 0;
+  }
+  return (uint64_t)(uintptr_t)tex;
 }
 
 // ---------------------------------------------------------------------------
@@ -1241,6 +1331,76 @@ MOONBIT_FFI_EXPORT int32_t tycho_wgpu_texture_readback(uint64_t dev_p, uint64_t 
 }
 
 // ---------------------------------------------------------------------------
+// Samplers
+// ---------------------------------------------------------------------------
+
+#define TYCHO_WGPU_SAMPLER_MAGIC 0x534d504cu  // "SMPL"
+
+typedef struct TychoWgpuSampler {
+  uint32_t magic;
+  TychoWgpuDevice *device;
+  WGPUSampler handle;
+} TychoWgpuSampler;
+
+static TychoWgpuSampler *tycho_as_sampler(uint64_t p) {
+  TychoWgpuSampler *s = (TychoWgpuSampler *)(uintptr_t)p;
+  return (s && s->magic == TYCHO_WGPU_SAMPLER_MAGIC) ? s : NULL;
+}
+
+// `mag` / `min` / `mipmap`: 0 = nearest, 1 = linear.
+// `address`: 0 = repeat, 1 = clamp-to-edge.
+// `compare`: negative for "no depth comparison", otherwise the RHI CompareOp
+// ordinal (0 Never .. 7 Always).
+MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_sampler_create(uint64_t dev_p, int32_t mag, int32_t min,
+                                                      int32_t mipmap, int32_t address,
+                                                      float min_lod, float max_lod,
+                                                      float max_anisotropy, int32_t compare) {
+  static const WGPUCompareFunction compare_functions[] = {
+    WGPUCompareFunction_Never,        WGPUCompareFunction_Less,
+    WGPUCompareFunction_Equal,        WGPUCompareFunction_LessEqual,
+    WGPUCompareFunction_Greater,      WGPUCompareFunction_NotEqual,
+    WGPUCompareFunction_GreaterEqual, WGPUCompareFunction_Always,
+  };
+  TychoWgpuDevice *st = tycho_as_device(dev_p);
+  TychoWgpuSampler *sampler;
+  WGPUSamplerDescriptor desc;
+
+  if (!st) return 0;
+  memset(&desc, 0, sizeof desc);
+  desc.label = tycho_sv("tycho sampler");
+  desc.addressModeU = address == 1 ? WGPUAddressMode_ClampToEdge : WGPUAddressMode_Repeat;
+  desc.addressModeV = desc.addressModeU;
+  desc.addressModeW = desc.addressModeU;
+  desc.magFilter = mag == 0 ? WGPUFilterMode_Nearest : WGPUFilterMode_Linear;
+  desc.minFilter = min == 0 ? WGPUFilterMode_Nearest : WGPUFilterMode_Linear;
+  desc.mipmapFilter = mipmap == 0 ? WGPUMipmapFilterMode_Nearest : WGPUMipmapFilterMode_Linear;
+  desc.lodMinClamp = min_lod;
+  desc.lodMaxClamp = max_lod;
+  desc.maxAnisotropy = (uint16_t)(max_anisotropy > 1.0f ? max_anisotropy : 1.0f);
+  if (compare >= 0 && compare < 8) desc.compare = compare_functions[compare];
+
+  sampler = (TychoWgpuSampler *)calloc(1, sizeof *sampler);
+  if (!sampler) return 0;
+  sampler->handle = g_api.DeviceCreateSampler(st->device, &desc);
+  if (!sampler->handle) {
+    tycho_set_error("wgpuDeviceCreateSampler returned NULL");
+    free(sampler);
+    return 0;
+  }
+  sampler->magic = TYCHO_WGPU_SAMPLER_MAGIC;
+  sampler->device = st;
+  return (uint64_t)(uintptr_t)sampler;
+}
+
+MOONBIT_FFI_EXPORT void tycho_wgpu_sampler_destroy(uint64_t p) {
+  TychoWgpuSampler *s = tycho_as_sampler(p);
+  if (!s) return;
+  s->magic = 0;
+  g_api.SamplerRelease(s->handle);
+  free(s);
+}
+
+// ---------------------------------------------------------------------------
 // Buffers
 // ---------------------------------------------------------------------------
 
@@ -1429,6 +1589,34 @@ MOONBIT_FFI_EXPORT int32_t tycho_wgpu_bind_group_uniform(uint64_t bg_p, int32_t 
   entry->buffer = buffer->handle;
   entry->offset = (uint64_t)(offset > 0 ? offset : 0);
   entry->size = size > 0 ? (uint64_t)size : WGPU_WHOLE_SIZE;
+  return 1;
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_bind_group_texture(uint64_t bg_p, int32_t binding,
+                                                         uint64_t tex_p) {
+  TychoWgpuBindGroup *bg = tycho_as_bind_group(bg_p);
+  TychoWgpuTexture *tex = tycho_as_texture(tex_p);
+  WGPUBindGroupEntry *entry;
+
+  if (!bg || !tex || !tex->view || binding < 0) return 0;
+  if (bg->entry_count >= TYCHO_WGPU_BINDGROUP_MAX_ENTRIES) return 0;
+  entry = &bg->entries[bg->entry_count++];
+  entry->binding = (uint32_t)binding;
+  entry->textureView = tex->view;
+  return 1;
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_bind_group_sampler(uint64_t bg_p, int32_t binding,
+                                                         uint64_t sampler_p) {
+  TychoWgpuBindGroup *bg = tycho_as_bind_group(bg_p);
+  TychoWgpuSampler *sampler = tycho_as_sampler(sampler_p);
+  WGPUBindGroupEntry *entry;
+
+  if (!bg || !sampler || binding < 0) return 0;
+  if (bg->entry_count >= TYCHO_WGPU_BINDGROUP_MAX_ENTRIES) return 0;
+  entry = &bg->entries[bg->entry_count++];
+  entry->binding = (uint32_t)binding;
+  entry->sampler = sampler->handle;
   return 1;
 }
 

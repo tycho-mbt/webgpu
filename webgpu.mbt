@@ -124,6 +124,17 @@ extern "c" fn texture_create_ffi(
 
 extern "c" fn texture_destroy_ffi(texture : UInt64) = "tycho_wgpu_texture_destroy"
 
+#borrow(data)
+extern "c" fn texture_create_uploaded_ffi(
+  device : UInt64,
+  width : Int,
+  height : Int,
+  format_code : Int,
+  usage_bits : Int,
+  data : Bytes,
+  len : Int,
+) -> UInt64 = "tycho_wgpu_texture_create_uploaded"
+
 extern "c" fn texture_width_ffi(texture : UInt64) -> Int32 = "tycho_wgpu_texture_width"
 
 extern "c" fn texture_height_ffi(texture : UInt64) -> Int32 = "tycho_wgpu_texture_height"
@@ -658,6 +669,35 @@ pub fn Device::create_texture(
 }
 
 ///|
+/// Creates a sampled 2D texture and fills it from tightly packed rows through
+/// `queue.writeTexture`, which only needs a texel-aligned row pitch.
+pub fn Device::create_texture_with_data(
+  self : Device,
+  width : Int,
+  height : Int,
+  format? : TextureFormat = TextureFormat::RGBA8,
+  usage? : TextureUsage = TextureUsage::sampled().combine(TextureUsage::copy_dst()),
+  data? : Bytes = b"",
+) -> Texture raise WgpuError {
+  if width <= 0 || height <= 0 {
+    raise WgpuError::InvalidArgument("texture size must be positive")
+  }
+  let handle = texture_create_uploaded_ffi(
+    self.handle,
+    width,
+    height,
+    format.code(),
+    usage.bits(),
+    data,
+    data.length(),
+  )
+  if handle == (0 : UInt64) {
+    raise WgpuError::TextureFailed(last_error())
+  }
+  { handle, }
+}
+
+///|
 pub fn Texture::width(self : Texture) -> Int {
   texture_width_ffi(self.handle).to_int()
 }
@@ -683,6 +723,143 @@ pub fn Texture::readback(self : Texture, device : Device) -> Bytes raise WgpuErr
 ///|
 pub fn Texture::destroy(self : Texture) -> Unit {
   texture_destroy_ffi(self.handle)
+}
+
+// ---------------------------------------------------------------------------
+// Samplers
+// ---------------------------------------------------------------------------
+
+extern "c" fn sampler_create_ffi(
+  device : UInt64,
+  mag : Int,
+  min : Int,
+  mipmap : Int,
+  address : Int,
+  min_lod : Float,
+  max_lod : Float,
+  anisotropy : Float,
+  compare : Int,
+) -> UInt64 = "tycho_wgpu_sampler_create"
+
+extern "c" fn sampler_destroy_ffi(sampler : UInt64) = "tycho_wgpu_sampler_destroy"
+
+///|
+pub(all) enum Filter {
+  Nearest
+  Linear
+}
+
+///|
+pub fn Filter::code(self : Filter) -> Int {
+  match self {
+    Nearest => 0
+    Linear => 1
+  }
+}
+
+///|
+/// WebGPU has no border address mode; `ClampToBorder` is rejected by the RHI
+/// before it reaches this enum.
+pub(all) enum AddressMode {
+  Repeat
+  ClampToEdge
+}
+
+///|
+pub fn AddressMode::code(self : AddressMode) -> Int {
+  match self {
+    Repeat => 0
+    ClampToEdge => 1
+  }
+}
+
+///|
+/// The ordinals are the RHI's `CompareOp` order.
+pub(all) enum CompareOp {
+  Never
+  Less
+  Equal
+  LessEqual
+  Greater
+  NotEqual
+  GreaterEqual
+  Always
+}
+
+///|
+pub fn CompareOp::code(self : CompareOp) -> Int {
+  match self {
+    Never => 0
+    Less => 1
+    Equal => 2
+    LessEqual => 3
+    Greater => 4
+    NotEqual => 5
+    GreaterEqual => 6
+    Always => 7
+  }
+}
+
+///|
+pub(all) struct SamplerDesc {
+  mag : Filter
+  min : Filter
+  mipmap : Filter
+  address : AddressMode
+  min_lod : Float
+  max_lod : Float
+  anisotropy : Float
+  compare : CompareOp?
+}
+
+///|
+pub fn SamplerDesc::new(
+  mag? : Filter = Filter::Linear,
+  min? : Filter = Filter::Linear,
+  mipmap? : Filter = Filter::Linear,
+  address? : AddressMode = AddressMode::ClampToEdge,
+  min_lod? : Float = (0.0 : Float),
+  max_lod? : Float = (32.0 : Float),
+  anisotropy? : Float = (1.0 : Float),
+  compare? : CompareOp,
+) -> SamplerDesc {
+  { mag, min, mipmap, address, min_lod, max_lod, anisotropy, compare }
+}
+
+///|
+pub struct Sampler {
+  priv handle : UInt64
+}
+
+///|
+pub fn Device::create_sampler(
+  self : Device,
+  desc? : SamplerDesc = SamplerDesc::new(),
+) -> Sampler raise WgpuError {
+  let compare = match desc.compare {
+    Some(op) => op.code()
+    None => -1
+  }
+  let handle = sampler_create_ffi(
+    self.handle,
+    desc.mag.code(),
+    desc.min.code(),
+    desc.mipmap.code(),
+    desc.address.code(),
+    desc.min_lod,
+    desc.max_lod,
+    desc.anisotropy,
+    compare,
+  )
+  if handle == (0 : UInt64) {
+    raise WgpuError::DeviceFailed(last_error())
+  }
+  { handle, }
+}
+
+///|
+pub fn Sampler::destroy(self : Sampler) -> Unit {
+  sampler_destroy_ffi(self.handle)
 }
 
 // ---------------------------------------------------------------------------
@@ -820,6 +997,18 @@ extern "c" fn bind_group_uniform_ffi(
   size : Int,
 ) -> Int32 = "tycho_wgpu_bind_group_uniform"
 
+extern "c" fn bind_group_texture_ffi(
+  group : UInt64,
+  binding : Int,
+  texture : UInt64,
+) -> Int32 = "tycho_wgpu_bind_group_texture"
+
+extern "c" fn bind_group_sampler_ffi(
+  group : UInt64,
+  binding : Int,
+  sampler : UInt64,
+) -> Int32 = "tycho_wgpu_bind_group_sampler"
+
 extern "c" fn bind_group_end_ffi(group : UInt64) -> UInt64 = "tycho_wgpu_bind_group_end"
 
 extern "c" fn bind_group_cancel_ffi(group : UInt64) = "tycho_wgpu_bind_group_cancel"
@@ -833,23 +1022,35 @@ extern "c" fn cmd_set_bind_group_ffi(
 ) -> Int32 = "tycho_wgpu_cmd_set_bind_group"
 
 ///|
-/// One uniform buffer bound to a WGSL `@binding`. A `size` of 0 binds the rest
-/// of the buffer, which is what the RHI's `size = -1` means.
-pub(all) struct UniformBinding {
-  binding : Int
-  buffer : Buffer
-  offset : Int
-  size : Int
+/// One entry of a bind group. WebGPU keeps textures and samplers in separate
+/// bindings, unlike Vulkan's combined image samplers, so they get their own
+/// variants instead of one paired binding.
+pub(all) enum BindEntry {
+  Uniform(Int, Buffer, Int, Int)
+  Texture(Int, Texture)
+  Sampler(Int, Sampler)
 }
 
 ///|
-pub fn UniformBinding::new(
+/// A uniform buffer at `binding`; a `size` of 0 binds the rest of the buffer,
+/// which is what the RHI's `size = -1` means.
+pub fn BindEntry::uniform(
   binding : Int,
   buffer : Buffer,
   offset? : Int = 0,
   size? : Int = 0,
-) -> UniformBinding {
-  { binding, buffer, offset, size }
+) -> BindEntry {
+  Uniform(binding, buffer, offset, size)
+}
+
+///|
+pub fn BindEntry::texture(binding : Int, texture : Texture) -> BindEntry {
+  Texture(binding, texture)
+}
+
+///|
+pub fn BindEntry::sampler(binding : Int, sampler : Sampler) -> BindEntry {
+  Sampler(binding, sampler)
 }
 
 ///|
@@ -863,20 +1064,21 @@ pub struct BindGroup {
 ///|
 pub fn Pipeline::create_bind_group(
   self : Pipeline,
-  uniforms : Array[UniformBinding],
+  entries : Array[BindEntry],
 ) -> BindGroup raise WgpuError {
   let builder = bind_group_begin_ffi(self.handle, 0)
   if builder == (0 : UInt64) {
     raise WgpuError::PipelineFailed(last_error())
   }
-  for entry in uniforms {
-    let ok = bind_group_uniform_ffi(
-      builder,
-      entry.binding,
-      entry.buffer.handle,
-      entry.offset,
-      entry.size,
-    )
+  for entry in entries {
+    let ok = match entry {
+      Uniform(binding, buffer, offset, size) =>
+        bind_group_uniform_ffi(builder, binding, buffer.handle, offset, size)
+      Texture(binding, texture) =>
+        bind_group_texture_ffi(builder, binding, texture.handle)
+      Sampler(binding, sampler) =>
+        bind_group_sampler_ffi(builder, binding, sampler.handle)
+    }
     if ok == 0 {
       bind_group_cancel_ffi(builder)
       raise WgpuError::InvalidArgument(last_error())
