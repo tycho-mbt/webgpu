@@ -108,6 +108,9 @@ typedef struct TychoWgpuApi {
   WGPUProcRenderPassEncoderSetPipeline RenderPassEncoderSetPipeline;
   WGPUProcRenderPassEncoderDraw RenderPassEncoderDraw;
   WGPUProcRenderPassEncoderEnd RenderPassEncoderEnd;
+  WGPUProcRenderPassEncoderSetVertexBuffer RenderPassEncoderSetVertexBuffer;
+  WGPUProcRenderPassEncoderSetIndexBuffer RenderPassEncoderSetIndexBuffer;
+  WGPUProcRenderPassEncoderDrawIndexed RenderPassEncoderDrawIndexed;
   WGPUProcRenderPassEncoderRelease RenderPassEncoderRelease;
 } TychoWgpuApi;
 
@@ -195,6 +198,9 @@ static int32_t tycho_resolve(void) {
   TYCHO_REQUIRE(RenderPassEncoderSetPipeline, "wgpuRenderPassEncoderSetPipeline");
   TYCHO_REQUIRE(RenderPassEncoderDraw, "wgpuRenderPassEncoderDraw");
   TYCHO_REQUIRE(RenderPassEncoderEnd, "wgpuRenderPassEncoderEnd");
+  TYCHO_REQUIRE(RenderPassEncoderSetVertexBuffer, "wgpuRenderPassEncoderSetVertexBuffer");
+  TYCHO_REQUIRE(RenderPassEncoderSetIndexBuffer, "wgpuRenderPassEncoderSetIndexBuffer");
+  TYCHO_REQUIRE(RenderPassEncoderDrawIndexed, "wgpuRenderPassEncoderDrawIndexed");
   TYCHO_REQUIRE(RenderPassEncoderRelease, "wgpuRenderPassEncoderRelease");
   // Optional: only used to report a friendlier device name / limits.
   g_api.AdapterGetInfo = (WGPUProcAdapterGetInfo)tycho_sym("wgpuAdapterGetInfo");
@@ -352,6 +358,38 @@ static WGPUPrimitiveTopology tycho_topology(int32_t code) {
     case 4: return WGPUPrimitiveTopology_PointList;
     default: return WGPUPrimitiveTopology_TriangleList;
   }
+}
+
+// `VertexFormat` ordinals from the RHI (and the DX12 shim): 0 Float2, 1 Float3,
+// 2 Float4, 3 Float1, 4 Int1, 5 Uint1, 6 Unorm8x4, 7 Uint16x4.
+static WGPUVertexFormat tycho_vertex_format(int32_t code) {
+  switch (code) {
+    case 0: return WGPUVertexFormat_Float32x2;
+    case 1: return WGPUVertexFormat_Float32x3;
+    case 2: return WGPUVertexFormat_Float32x4;
+    case 3: return WGPUVertexFormat_Float32;
+    case 4: return WGPUVertexFormat_Sint32;
+    case 5: return WGPUVertexFormat_Uint32;
+    case 6: return WGPUVertexFormat_Unorm8x4;
+    case 7: return WGPUVertexFormat_Uint16x4;
+    default: return WGPUVertexFormat_Float32x2;
+  }
+}
+
+// Buffer usage bits as defined by the MoonBit side (RHI `BufferUsage` order).
+static WGPUBufferUsage tycho_buffer_usage(int32_t bits) {
+  WGPUBufferUsage usage = 0;
+  if (bits & 1) usage |= WGPUBufferUsage_Vertex;
+  if (bits & 2) usage |= WGPUBufferUsage_Index;
+  if (bits & 4) usage |= WGPUBufferUsage_Uniform;
+  if (bits & 8) usage |= WGPUBufferUsage_Storage;
+  if (bits & 16) usage |= WGPUBufferUsage_Indirect;
+  if (bits & 32) usage |= WGPUBufferUsage_CopySrc;
+  if (bits & 64) usage |= WGPUBufferUsage_CopyDst;
+  // Uploads go through `wgpuQueueWriteBuffer`, which requires COPY_DST.
+  usage |= WGPUBufferUsage_CopyDst;
+  if (usage == WGPUBufferUsage_CopyDst) usage |= WGPUBufferUsage_Vertex;
+  return usage;
 }
 
 // Texture usage bits as defined by the MoonBit side.
@@ -777,9 +815,13 @@ MOONBIT_FFI_EXPORT void tycho_wgpu_shader_destroy(uint64_t p) {
   free(s);
 }
 
+// `strides[slot]` is the vertex stride of input slot `slot`; `attrs` packs five
+// int32 per attribute (location, vertex format code, slot, offset, step mode),
+// the same encoding the DX12 shim consumes for its input-element list.
 MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_render_pipeline_create(
   uint64_t dev_p, uint64_t vs_p, uint64_t fs_p, const uint8_t *vs_entry, int32_t vs_len,
-  const uint8_t *fs_entry, int32_t fs_len, int32_t format_code, int32_t topology_code) {
+  const uint8_t *fs_entry, int32_t fs_len, int32_t format_code, int32_t topology_code,
+  const int32_t *strides, int32_t stride_count, const int32_t *attrs, int32_t attr_count) {
   TychoWgpuDevice *st = tycho_as_device(dev_p);
   TychoWgpuShader *vs = tycho_as_shader(vs_p);
   TychoWgpuShader *fs = tycho_as_shader(fs_p);
@@ -787,13 +829,46 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_render_pipeline_create(
   WGPURenderPipelineDescriptor desc;
   WGPUColorTargetState target;
   WGPUFragmentState fragment;
+  WGPUVertexBufferLayout layouts[8];
+  WGPUVertexAttribute attributes[64];
+  size_t slot_count = 0;
+  size_t attr_total = 0;
+  int32_t slot;
+  int32_t i;
 
   if (!st || !vs || !fs) {
     tycho_set_error("render_pipeline_create needs a device plus vertex and fragment shaders");
     return 0;
   }
+  if (stride_count < 0 || stride_count > 8 || attr_count < 0 || attr_count > 64) {
+    tycho_set_error("render_pipeline_create takes at most 8 vertex slots and 64 attributes");
+    return 0;
+  }
   pipe = (TychoWgpuPipeline *)calloc(1, sizeof *pipe);
   if (!pipe) return 0;
+
+  // Vertex inputs: one layout per slot, attributes gathered slot by slot so each
+  // layout owns a contiguous run of `attributes`.
+  memset(layouts, 0, sizeof layouts);
+  memset(attributes, 0, sizeof attributes);
+  slot_count = (size_t)stride_count;
+  for (slot = 0; slot < stride_count; slot++) {
+    layouts[slot].stepMode = WGPUVertexStepMode_Vertex;
+    layouts[slot].arrayStride = (uint64_t)(strides[slot] > 0 ? strides[slot] : 0);
+    layouts[slot].attributeCount = 0;
+    layouts[slot].attributes = &attributes[attr_total];
+    for (i = 0; i < attr_count; i++) {
+      const int32_t *attr = attrs + (size_t)i * 5u;
+      WGPUVertexAttribute *out;
+      if (attr[2] != slot) continue;
+      out = &attributes[attr_total++];
+      out->format = tycho_vertex_format(attr[1]);
+      out->offset = (uint64_t)(attr[3] > 0 ? attr[3] : 0);
+      out->shaderLocation = (uint32_t)(attr[0] > 0 ? attr[0] : 0);
+      layouts[slot].attributeCount++;
+      if (attr[4] == 1) layouts[slot].stepMode = WGPUVertexStepMode_Instance;
+    }
+  }
 
   memset(&target, 0, sizeof target);
   target.format = tycho_format(format_code);
@@ -814,8 +889,8 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_render_pipeline_create(
   desc.label = tycho_sv("tycho render pipeline");
   desc.vertex.module = vs->handle;
   desc.vertex.entryPoint = tycho_sv_len(vs_entry, vs_len);
-  desc.vertex.bufferCount = 0;
-  desc.vertex.buffers = NULL;
+  desc.vertex.bufferCount = slot_count;
+  desc.vertex.buffers = slot_count > 0 ? layouts : NULL;
   desc.primitive.topology = tycho_topology(topology_code);
   desc.primitive.stripIndexFormat = WGPUIndexFormat_Undefined;
   desc.primitive.frontFace = WGPUFrontFace_CCW;
@@ -1148,6 +1223,135 @@ MOONBIT_FFI_EXPORT int32_t tycho_wgpu_texture_readback(uint64_t dev_p, uint64_t 
   g_api.BufferUnmap(staging);
   g_api.BufferRelease(staging);
   return 1;
+}
+
+// ---------------------------------------------------------------------------
+// Buffers
+// ---------------------------------------------------------------------------
+
+#define TYCHO_WGPU_BUFFER_MAGIC 0x42554646u  // "BUFF"
+
+typedef struct TychoWgpuBuffer {
+  uint32_t magic;
+  TychoWgpuDevice *device;
+  WGPUBuffer handle;
+  int32_t size;
+} TychoWgpuBuffer;
+
+static TychoWgpuBuffer *tycho_as_buffer(uint64_t p) {
+  TychoWgpuBuffer *b = (TychoWgpuBuffer *)(uintptr_t)p;
+  return (b && b->magic == TYCHO_WGPU_BUFFER_MAGIC) ? b : NULL;
+}
+
+MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_buffer_create(uint64_t dev_p, int32_t size,
+                                                     int32_t usage_bits) {
+  TychoWgpuDevice *st = tycho_as_device(dev_p);
+  TychoWgpuBuffer *buf;
+  WGPUBufferDescriptor desc;
+
+  if (!st || size <= 0) {
+    tycho_set_error("buffer_create needs a device and a positive size");
+    return 0;
+  }
+  memset(&desc, 0, sizeof desc);
+  desc.label = tycho_sv("tycho buffer");
+  desc.usage = tycho_buffer_usage(usage_bits);
+  // `wgpuQueueWriteBuffer` wants a 4-byte aligned size, and so does the
+  // validation of the buffer itself when it is written that way.
+  desc.size = (uint64_t)((size + 3) & ~3);
+  buf = (TychoWgpuBuffer *)calloc(1, sizeof *buf);
+  if (!buf) return 0;
+  buf->handle = g_api.DeviceCreateBuffer(st->device, &desc);
+  if (!buf->handle) {
+    tycho_set_error("wgpuDeviceCreateBuffer returned NULL");
+    free(buf);
+    return 0;
+  }
+  buf->magic = TYCHO_WGPU_BUFFER_MAGIC;
+  buf->device = st;
+  buf->size = size;
+  return (uint64_t)(uintptr_t)buf;
+}
+
+// `wgpuQueueWriteBuffer` requires a write size that is a multiple of 4, so a
+// shorter payload is padded here instead of forcing the RHI to do it.
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_buffer_write(uint64_t buf_p, int32_t offset,
+                                                   const uint8_t *data, int32_t len) {
+  TychoWgpuBuffer *buf = tycho_as_buffer(buf_p);
+  int32_t padded;
+  uint8_t *staging;
+
+  if (!buf || !data || len <= 0 || offset < 0) return 0;
+  if ((int64_t)offset + (int64_t)len > (int64_t)buf->size) {
+    tycho_set_error("buffer_write of %d bytes at %d overflows a %d-byte buffer", len, offset,
+                    buf->size);
+    return 0;
+  }
+  padded = (len + 3) & ~3;
+  if (padded == len) {
+    g_api.QueueWriteBuffer(buf->device->queue, buf->handle, (uint64_t)offset, data, (size_t)len);
+    return 1;
+  }
+  staging = (uint8_t *)calloc(1, (size_t)padded);
+  if (!staging) return 0;
+  memcpy(staging, data, (size_t)len);
+  g_api.QueueWriteBuffer(buf->device->queue, buf->handle, (uint64_t)offset, staging, (size_t)padded);
+  free(staging);
+  return 1;
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_buffer_write_floats(uint64_t buf_p, int32_t offset,
+                                                          const float *data, int32_t count) {
+  if (count < 0) return 0;
+  return tycho_wgpu_buffer_write(buf_p, offset, (const uint8_t *)data, count * 4);
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_buffer_size(uint64_t buf_p) {
+  TychoWgpuBuffer *buf = tycho_as_buffer(buf_p);
+  return buf ? buf->size : 0;
+}
+
+MOONBIT_FFI_EXPORT void tycho_wgpu_buffer_destroy(uint64_t buf_p) {
+  TychoWgpuBuffer *buf = tycho_as_buffer(buf_p);
+  if (!buf) return;
+  buf->magic = 0;
+  g_api.BufferRelease(buf->handle);
+  free(buf);
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_cmd_set_vertex(uint64_t cmd_p, int32_t slot, uint64_t buf_p,
+                                                     int32_t offset) {
+  TychoWgpuCmd *cmd = tycho_as_cmd(cmd_p);
+  TychoWgpuBuffer *buf = tycho_as_buffer(buf_p);
+  if (!cmd || !cmd->pass || !buf || slot < 0) return 0;
+  g_api.RenderPassEncoderSetVertexBuffer(cmd->pass, (uint32_t)slot, buf->handle, (uint64_t)offset,
+                                         WGPU_LIMIT_U64_UNDEFINED);
+  return 1;
+}
+
+// `format_code`: 0 = uint16, 1 = uint32 (RHI `IndexType` order).
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_cmd_set_index(uint64_t cmd_p, uint64_t buf_p,
+                                                    int32_t format_code, int32_t offset,
+                                                    int32_t size) {
+  TychoWgpuCmd *cmd = tycho_as_cmd(cmd_p);
+  TychoWgpuBuffer *buf = tycho_as_buffer(buf_p);
+  if (!cmd || !cmd->pass || !buf) return 0;
+  g_api.RenderPassEncoderSetIndexBuffer(
+    cmd->pass, buf->handle,
+    format_code == 1 ? WGPUIndexFormat_Uint32 : WGPUIndexFormat_Uint16, (uint64_t)offset,
+    size > 0 ? (uint64_t)size : WGPU_LIMIT_U64_UNDEFINED);
+  return 1;
+}
+
+MOONBIT_FFI_EXPORT void tycho_wgpu_cmd_draw_indexed(uint64_t cmd_p, int32_t index_count,
+                                                    int32_t instances, int32_t first_index,
+                                                    int32_t base_vertex, int32_t first_instance) {
+  TychoWgpuCmd *cmd = tycho_as_cmd(cmd_p);
+  if (!cmd || !cmd->pass || index_count <= 0) return;
+  g_api.RenderPassEncoderDrawIndexed(cmd->pass, (uint32_t)index_count,
+                                     (uint32_t)(instances > 0 ? instances : 1),
+                                     (uint32_t)(first_index > 0 ? first_index : 0), base_vertex,
+                                     (uint32_t)(first_instance > 0 ? first_instance : 0));
 }
 
 // ---------------------------------------------------------------------------

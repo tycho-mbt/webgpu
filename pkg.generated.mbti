@@ -15,6 +15,7 @@ pub suberror WgpuError {
   ShaderFailed(String)
   PipelineFailed(String)
   TextureFailed(String)
+  BufferFailed(String)
   CommandFailed(String)
   ReadbackFailed(String)
   InvalidArgument(String)
@@ -22,14 +23,39 @@ pub suberror WgpuError {
 pub impl Show for WgpuError
 
 // Types and methods
+pub struct Buffer {
+  // private fields
+}
+pub fn Buffer::destroy(Self) -> Unit
+pub fn Buffer::size(Self) -> Int32
+pub fn Buffer::write(Self, Bytes, offset? : Int32) -> Unit raise WgpuError
+pub fn Buffer::write_floats(Self, FixedArray[Float], offset? : Int32) -> Unit raise WgpuError
+
+pub(all) struct BufferUsage {
+  // private fields
+}
+pub fn BufferUsage::bits(Self) -> Int32
+pub fn BufferUsage::combine(Self, Self) -> Self
+pub fn BufferUsage::copy_dst() -> Self
+pub fn BufferUsage::copy_src() -> Self
+pub fn BufferUsage::index() -> Self
+pub fn BufferUsage::indirect() -> Self
+pub fn BufferUsage::none() -> Self
+pub fn BufferUsage::storage() -> Self
+pub fn BufferUsage::uniform() -> Self
+pub fn BufferUsage::vertex() -> Self
+
 pub struct CommandList {
   // private fields
 }
 pub fn CommandList::begin_pass(Self, Texture, load_op? : LoadOp, r? : Double, g? : Double, b? : Double, a? : Double) -> Unit raise WgpuError
 pub fn CommandList::destroy(Self) -> Unit
 pub fn CommandList::draw(Self, Int32, instances? : Int32) -> Unit
+pub fn CommandList::draw_indexed(Self, Int32, instances? : Int32, first_index? : Int32, base_vertex? : Int32, first_instance? : Int32) -> Unit
 pub fn CommandList::end_pass(Self) -> Unit raise WgpuError
+pub fn CommandList::set_index(Self, Buffer, IndexFormat, offset? : Int32, size? : Int32) -> Unit raise WgpuError
 pub fn CommandList::set_pipeline(Self, Pipeline) -> Unit
+pub fn CommandList::set_vertex(Self, Int32, Buffer, offset? : Int32) -> Unit raise WgpuError
 
 pub struct Device {
   // private fields
@@ -37,8 +63,9 @@ pub struct Device {
 pub fn Device::adapter_name(Self) -> String
 pub fn Device::backend_type(Self) -> Int32
 pub fn Device::create(String, validation? : Bool) -> Self raise WgpuError
+pub fn Device::create_buffer(Self, Int32, usage? : BufferUsage) -> Buffer raise WgpuError
 pub fn Device::create_command_list(Self) -> CommandList raise WgpuError
-pub fn Device::create_render_pipeline(Self, Shader, Shader, vs_entry? : String, fs_entry? : String, format? : TextureFormat, topology? : Topology) -> Pipeline raise WgpuError
+pub fn Device::create_render_pipeline(Self, Shader, Shader, vs_entry? : String, fs_entry? : String, format? : TextureFormat, topology? : Topology, vertex_layouts? : Array[VertexBufferLayout]) -> Pipeline raise WgpuError
 pub fn Device::create_shader(Self, String) -> Shader raise WgpuError
 pub fn Device::create_shader_from_words(Self, FixedArray[UInt32]) -> Shader raise WgpuError
 pub fn Device::create_texture(Self, Int32, Int32, format? : TextureFormat, usage? : TextureUsage) -> Texture raise WgpuError
@@ -49,6 +76,12 @@ pub fn Device::min_uniform_buffer_offset_alignment(Self) -> Int32
 pub fn Device::submit(Self, CommandList) -> Unit raise WgpuError
 pub fn Device::validation_errors(Self) -> Int32
 pub fn Device::wait_idle(Self) -> Bool
+
+pub(all) enum IndexFormat {
+  Uint16
+  Uint32
+}
+pub fn IndexFormat::code(Self) -> Int32
 
 pub(all) enum LoadOp {
   Clear
@@ -79,6 +112,12 @@ pub struct Shader {
   // private fields
 }
 pub fn Shader::destroy(Self) -> Unit
+
+pub(all) enum StepMode {
+  Vertex
+  Instance
+}
+pub fn StepMode::code(Self) -> Int32
 
 pub struct Surface {
   // private fields
@@ -133,6 +172,32 @@ pub(all) enum Topology {
   PointList
 }
 pub fn Topology::code(Self) -> Int32
+
+pub(all) struct VertexAttribute {
+  location : Int32
+  format : VertexFormat
+  offset : Int32
+}
+pub fn VertexAttribute::new(Int32, VertexFormat, Int32) -> Self
+
+pub(all) struct VertexBufferLayout {
+  stride : Int32
+  step_mode : StepMode
+  attributes : Array[VertexAttribute]
+}
+pub fn VertexBufferLayout::new(Int32, Array[VertexAttribute], step_mode? : StepMode) -> Self
+
+pub(all) enum VertexFormat {
+  Float2
+  Float3
+  Float4
+  Float1
+  Int1
+  Uint1
+  Unorm8x4
+  Uint16x4
+}
+pub fn VertexFormat::code(Self) -> Int32
 
 // Type aliases
 

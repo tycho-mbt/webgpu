@@ -21,6 +21,7 @@ pub suberror WgpuError {
   ShaderFailed(String)
   PipelineFailed(String)
   TextureFailed(String)
+  BufferFailed(String)
   CommandFailed(String)
   ReadbackFailed(String)
   InvalidArgument(String)
@@ -34,6 +35,7 @@ pub impl Show for WgpuError with output(self, logger) {
     ShaderFailed(msg) => logger.write_string("ShaderFailed(\{msg})")
     PipelineFailed(msg) => logger.write_string("PipelineFailed(\{msg})")
     TextureFailed(msg) => logger.write_string("TextureFailed(\{msg})")
+    BufferFailed(msg) => logger.write_string("BufferFailed(\{msg})")
     CommandFailed(msg) => logger.write_string("CommandFailed(\{msg})")
     ReadbackFailed(msg) => logger.write_string("ReadbackFailed(\{msg})")
     InvalidArgument(msg) => logger.write_string("InvalidArgument(\{msg})")
@@ -93,7 +95,7 @@ extern "c" fn shader_create_words_ffi(
 
 extern "c" fn shader_destroy_ffi(shader : UInt64) = "tycho_wgpu_shader_destroy"
 
-#borrow(vs_entry, fs_entry)
+#borrow(vs_entry, fs_entry, strides, attrs)
 extern "c" fn render_pipeline_create_ffi(
   device : UInt64,
   vs : UInt64,
@@ -104,6 +106,10 @@ extern "c" fn render_pipeline_create_ffi(
   fs_len : Int,
   format_code : Int,
   topology_code : Int,
+  strides : FixedArray[Int],
+  stride_count : Int,
+  attrs : FixedArray[Int],
+  attr_count : Int,
 ) -> UInt64 = "tycho_wgpu_render_pipeline_create"
 
 extern "c" fn pipeline_destroy_ffi(pipeline : UInt64) = "tycho_wgpu_pipeline_destroy"
@@ -206,6 +212,152 @@ pub fn Topology::code(self : Topology) -> Int {
     LineStrip => 3
     PointList => 4
   }
+}
+
+///|
+/// Vertex attribute formats. The ordinals are the backend-neutral encoding the
+/// RHI and the DX12 shim use, mapped to `WGPUVertexFormat` by the stub.
+pub(all) enum VertexFormat {
+  Float2
+  Float3
+  Float4
+  Float1
+  Int1
+  Uint1
+  Unorm8x4
+  Uint16x4
+}
+
+///|
+pub fn VertexFormat::code(self : VertexFormat) -> Int {
+  match self {
+    Float2 => 0
+    Float3 => 1
+    Float4 => 2
+    Float1 => 3
+    Int1 => 4
+    Uint1 => 5
+    Unorm8x4 => 6
+    Uint16x4 => 7
+  }
+}
+
+///|
+pub(all) enum StepMode {
+  Vertex
+  Instance
+}
+
+///|
+pub fn StepMode::code(self : StepMode) -> Int {
+  match self {
+    Vertex => 0
+    Instance => 1
+  }
+}
+
+///|
+pub(all) struct VertexAttribute {
+  location : Int
+  format : VertexFormat
+  offset : Int
+}
+
+///|
+pub fn VertexAttribute::new(
+  location : Int,
+  format : VertexFormat,
+  offset : Int,
+) -> VertexAttribute {
+  { location, format, offset }
+}
+
+///|
+pub(all) struct VertexBufferLayout {
+  stride : Int
+  step_mode : StepMode
+  attributes : Array[VertexAttribute]
+}
+
+///|
+pub fn VertexBufferLayout::new(
+  stride : Int,
+  attributes : Array[VertexAttribute],
+  step_mode? : StepMode = StepMode::Vertex,
+) -> VertexBufferLayout {
+  { stride, step_mode, attributes }
+}
+
+///|
+/// Index buffer element width; the ordinals match the RHI's `IndexType`.
+pub(all) enum IndexFormat {
+  Uint16
+  Uint32
+}
+
+///|
+pub fn IndexFormat::code(self : IndexFormat) -> Int {
+  match self {
+    Uint16 => 0
+    Uint32 => 1
+  }
+}
+
+///|
+/// Composable buffer usage flags; the bit values are the contract with
+/// `tycho_buffer_usage` in the stub.
+pub(all) struct BufferUsage {
+  priv bits : Int
+}
+
+///|
+pub fn BufferUsage::none() -> BufferUsage {
+  { bits: 0 }
+}
+
+///|
+pub fn BufferUsage::vertex() -> BufferUsage {
+  { bits: 1 }
+}
+
+///|
+pub fn BufferUsage::index() -> BufferUsage {
+  { bits: 2 }
+}
+
+///|
+pub fn BufferUsage::uniform() -> BufferUsage {
+  { bits: 4 }
+}
+
+///|
+pub fn BufferUsage::storage() -> BufferUsage {
+  { bits: 8 }
+}
+
+///|
+pub fn BufferUsage::indirect() -> BufferUsage {
+  { bits: 16 }
+}
+
+///|
+pub fn BufferUsage::copy_src() -> BufferUsage {
+  { bits: 32 }
+}
+
+///|
+pub fn BufferUsage::copy_dst() -> BufferUsage {
+  { bits: 64 }
+}
+
+///|
+pub fn BufferUsage::combine(self : BufferUsage, other : BufferUsage) -> BufferUsage {
+  { bits: self.bits | other.bits }
+}
+
+///|
+pub fn BufferUsage::bits(self : BufferUsage) -> Int {
+  self.bits
 }
 
 ///|
@@ -424,9 +576,30 @@ pub fn Device::create_render_pipeline(
   fs_entry? : String = "fs_main",
   format? : TextureFormat = TextureFormat::RGBA8,
   topology? : Topology = Topology::TriangleList,
+  vertex_layouts? : Array[VertexBufferLayout] = [],
 ) -> Pipeline raise WgpuError {
   let vs_name = @utf8.encode(vs_entry)
   let fs_name = @utf8.encode(fs_entry)
+  let strides = FixedArray::make(vertex_layouts.length(), 0)
+  let mut attr_count = 0
+  for i = 0; i < vertex_layouts.length(); i = i + 1 {
+    strides[i] = vertex_layouts[i].stride
+    attr_count = attr_count + vertex_layouts[i].attributes.length()
+  }
+  // Five ints per attribute, the encoding `wgpu_stub.c` and the DX12 shim share.
+  let attrs = FixedArray::make(attr_count * 5, 0)
+  let mut cursor = 0
+  for slot = 0; slot < vertex_layouts.length(); slot = slot + 1 {
+    let layout = vertex_layouts[slot]
+    for attribute in layout.attributes {
+      attrs[cursor * 5] = attribute.location
+      attrs[cursor * 5 + 1] = attribute.format.code()
+      attrs[cursor * 5 + 2] = slot
+      attrs[cursor * 5 + 3] = attribute.offset
+      attrs[cursor * 5 + 4] = layout.step_mode.code()
+      cursor = cursor + 1
+    }
+  }
   let handle = render_pipeline_create_ffi(
     self.handle,
     vs.handle,
@@ -437,6 +610,10 @@ pub fn Device::create_render_pipeline(
     fs_name.length(),
     format.code(),
     topology.code(),
+    strides,
+    strides.length(),
+    attrs,
+    cursor,
   )
   if handle == (0 : UInt64) {
     raise WgpuError::PipelineFailed(last_error())
@@ -509,6 +686,124 @@ pub fn Texture::destroy(self : Texture) -> Unit {
 }
 
 // ---------------------------------------------------------------------------
+// Buffers
+// ---------------------------------------------------------------------------
+
+extern "c" fn buffer_create_ffi(
+  device : UInt64,
+  size : Int,
+  usage_bits : Int,
+) -> UInt64 = "tycho_wgpu_buffer_create"
+
+#borrow(data)
+extern "c" fn buffer_write_ffi(
+  buffer : UInt64,
+  offset : Int,
+  data : Bytes,
+  len : Int,
+) -> Int32 = "tycho_wgpu_buffer_write"
+
+#borrow(data)
+extern "c" fn buffer_write_floats_ffi(
+  buffer : UInt64,
+  offset : Int,
+  data : FixedArray[Float],
+  count : Int,
+) -> Int32 = "tycho_wgpu_buffer_write_floats"
+
+extern "c" fn buffer_size_ffi(buffer : UInt64) -> Int32 = "tycho_wgpu_buffer_size"
+
+extern "c" fn buffer_destroy_ffi(buffer : UInt64) = "tycho_wgpu_buffer_destroy"
+
+extern "c" fn cmd_set_vertex_ffi(
+  cmd : UInt64,
+  slot : Int,
+  buffer : UInt64,
+  offset : Int,
+) -> Int32 = "tycho_wgpu_cmd_set_vertex"
+
+extern "c" fn cmd_set_index_ffi(
+  cmd : UInt64,
+  buffer : UInt64,
+  format_code : Int,
+  offset : Int,
+  size : Int,
+) -> Int32 = "tycho_wgpu_cmd_set_index"
+
+extern "c" fn cmd_draw_indexed_ffi(
+  cmd : UInt64,
+  index_count : Int,
+  instances : Int,
+  first_index : Int,
+  base_vertex : Int,
+  first_instance : Int,
+) = "tycho_wgpu_cmd_draw_indexed"
+
+///|
+/// A GPU buffer. Uploads go through `wgpuQueueWriteBuffer`, so a buffer is
+/// written after creation rather than mapped; that avoids the `MAP_WRITE` vs
+/// `VERTEX`/`UNIFORM` usage conflict WebGPU enforces.
+pub struct Buffer {
+  priv handle : UInt64
+}
+
+///|
+pub fn Device::create_buffer(
+  self : Device,
+  size : Int,
+  usage? : BufferUsage = BufferUsage::vertex(),
+) -> Buffer raise WgpuError {
+  if size <= 0 {
+    raise WgpuError::InvalidArgument("buffer size must be positive, got \{size}")
+  }
+  let handle = buffer_create_ffi(self.handle, size, usage.bits())
+  if handle == (0 : UInt64) {
+    raise WgpuError::BufferFailed(last_error())
+  }
+  { handle, }
+}
+
+///|
+pub fn Buffer::write(
+  self : Buffer,
+  data : Bytes,
+  offset? : Int = 0,
+) -> Unit raise WgpuError {
+  if data.length() == 0 {
+    raise WgpuError::InvalidArgument("nothing to upload")
+  }
+  if buffer_write_ffi(self.handle, offset, data, data.length()) == 0 {
+    raise WgpuError::CommandFailed(last_error())
+  }
+}
+
+///|
+pub fn Buffer::size(self : Buffer) -> Int {
+  buffer_size_ffi(self.handle).to_int()
+}
+
+///|
+/// Uploads a `FixedArray[Float]` (32-bit floats, contiguous on native) without
+/// going through a per-element `Bytes` conversion.
+pub fn Buffer::write_floats(
+  self : Buffer,
+  data : FixedArray[Float],
+  offset? : Int = 0,
+) -> Unit raise WgpuError {
+  if data.length() == 0 {
+    raise WgpuError::InvalidArgument("nothing to upload")
+  }
+  if buffer_write_floats_ffi(self.handle, offset, data, data.length()) == 0 {
+    raise WgpuError::CommandFailed(last_error())
+  }
+}
+
+///|
+pub fn Buffer::destroy(self : Buffer) -> Unit {
+  buffer_destroy_ffi(self.handle)
+}
+
+// ---------------------------------------------------------------------------
 // Command recording
 // ---------------------------------------------------------------------------
 
@@ -572,6 +867,55 @@ pub fn CommandList::draw(
   instances? : Int = 1,
 ) -> Unit {
   cmd_draw_ffi(self.handle, vertices, instances)
+}
+
+///|
+/// Binds a vertex buffer to input slot `slot`; the stride lives in the pipeline
+/// layout created with `create_render_pipeline(vertex_layouts=...)`.
+pub fn CommandList::set_vertex(
+  self : CommandList,
+  slot : Int,
+  buffer : Buffer,
+  offset? : Int = 0,
+) -> Unit raise WgpuError {
+  if slot < 0 {
+    raise WgpuError::InvalidArgument("vertex slot must not be negative")
+  }
+  if cmd_set_vertex_ffi(self.handle, slot, buffer.handle, offset) == 0 {
+    raise WgpuError::CommandFailed(last_error())
+  }
+}
+
+///|
+pub fn CommandList::set_index(
+  self : CommandList,
+  buffer : Buffer,
+  format : IndexFormat,
+  offset? : Int = 0,
+  size? : Int = 0,
+) -> Unit raise WgpuError {
+  if cmd_set_index_ffi(self.handle, buffer.handle, format.code(), offset, size) == 0 {
+    raise WgpuError::CommandFailed(last_error())
+  }
+}
+
+///|
+pub fn CommandList::draw_indexed(
+  self : CommandList,
+  index_count : Int,
+  instances? : Int = 1,
+  first_index? : Int = 0,
+  base_vertex? : Int = 0,
+  first_instance? : Int = 0,
+) -> Unit {
+  cmd_draw_indexed_ffi(
+    self.handle,
+    index_count,
+    instances,
+    first_index,
+    base_vertex,
+    first_instance,
+  )
 }
 
 ///|
