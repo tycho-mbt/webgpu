@@ -66,6 +66,14 @@ typedef struct TychoWgpuApi {
   WGPUProcInstanceRequestAdapter InstanceRequestAdapter;
   WGPUProcInstanceProcessEvents InstanceProcessEvents;
   WGPUProcInstanceRelease InstanceRelease;
+  WGPUProcInstanceCreateSurface InstanceCreateSurface;
+  WGPUProcSurfaceGetCapabilities SurfaceGetCapabilities;
+  WGPUProcSurfaceCapabilitiesFreeMembers SurfaceCapabilitiesFreeMembers;
+  WGPUProcSurfaceConfigure SurfaceConfigure;
+  WGPUProcSurfaceGetCurrentTexture SurfaceGetCurrentTexture;
+  WGPUProcSurfacePresent SurfacePresent;
+  WGPUProcSurfaceUnconfigure SurfaceUnconfigure;
+  WGPUProcSurfaceRelease SurfaceRelease;
   WGPUProcAdapterRequestDevice AdapterRequestDevice;
   WGPUProcAdapterGetInfo AdapterGetInfo;
   WGPUProcAdapterGetLimits AdapterGetLimits;
@@ -149,6 +157,13 @@ static int32_t tycho_resolve(void) {
   TYCHO_REQUIRE(InstanceRequestAdapter, "wgpuInstanceRequestAdapter");
   TYCHO_REQUIRE(InstanceProcessEvents, "wgpuInstanceProcessEvents");
   TYCHO_REQUIRE(InstanceRelease, "wgpuInstanceRelease");
+  TYCHO_REQUIRE(InstanceCreateSurface, "wgpuInstanceCreateSurface");
+  TYCHO_REQUIRE(SurfaceGetCapabilities, "wgpuSurfaceGetCapabilities");
+  TYCHO_REQUIRE(SurfaceConfigure, "wgpuSurfaceConfigure");
+  TYCHO_REQUIRE(SurfaceGetCurrentTexture, "wgpuSurfaceGetCurrentTexture");
+  TYCHO_REQUIRE(SurfacePresent, "wgpuSurfacePresent");
+  TYCHO_REQUIRE(SurfaceUnconfigure, "wgpuSurfaceUnconfigure");
+  TYCHO_REQUIRE(SurfaceRelease, "wgpuSurfaceRelease");
   TYCHO_REQUIRE(AdapterRequestDevice, "wgpuAdapterRequestDevice");
   TYCHO_REQUIRE(AdapterRelease, "wgpuAdapterRelease");
   TYCHO_REQUIRE(DeviceCreateShaderModule, "wgpuDeviceCreateShaderModule");
@@ -186,6 +201,8 @@ static int32_t tycho_resolve(void) {
   g_api.AdapterGetLimits = (WGPUProcAdapterGetLimits)tycho_sym("wgpuAdapterGetLimits");
   g_api.AdapterInfoFreeMembers =
     (WGPUProcAdapterInfoFreeMembers)tycho_sym("wgpuAdapterInfoFreeMembers");
+  g_api.SurfaceCapabilitiesFreeMembers =
+    (WGPUProcSurfaceCapabilitiesFreeMembers)tycho_sym("wgpuSurfaceCapabilitiesFreeMembers");
   return 1;
 }
 
@@ -665,6 +682,9 @@ typedef struct TychoWgpuTexture {
   int32_t height;
   int32_t format;
   int32_t usage;
+  /// 0 for a texture borrowed from a surface (the surface keeps ownership), so
+  /// destroying the wrapper frees only the wrapper.
+  int32_t owned;
 } TychoWgpuTexture;
 
 typedef struct TychoWgpuCmd {
@@ -864,6 +884,7 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_texture_create(uint64_t dev_p, int32_t wi
   tex->height = height;
   tex->format = format_code;
   tex->usage = usage_bits;
+  tex->owned = 1;
   return (uint64_t)(uintptr_t)tex;
 }
 
@@ -871,7 +892,7 @@ MOONBIT_FFI_EXPORT void tycho_wgpu_texture_destroy(uint64_t p) {
   TychoWgpuTexture *s = tycho_as_texture(p);
   if (!s) return;
   s->magic = 0;
-  g_api.TextureRelease(s->handle);
+  if (s->owned != 0) g_api.TextureRelease(s->handle);
   free(s);
 }
 
@@ -1127,4 +1148,237 @@ MOONBIT_FFI_EXPORT int32_t tycho_wgpu_texture_readback(uint64_t dev_p, uint64_t 
   g_api.BufferUnmap(staging);
   g_api.BufferRelease(staging);
   return 1;
+}
+
+// ---------------------------------------------------------------------------
+// Surfaces (window presentation)
+// ---------------------------------------------------------------------------
+
+#define TYCHO_WGPU_SURFACE_MAGIC 0x53555246u  // "SURF"
+
+typedef struct TychoWgpuSurface {
+  uint32_t magic;
+  TychoWgpuDevice *device;
+  WGPUSurface handle;
+  int32_t width;
+  int32_t height;
+  int32_t format;
+  int32_t copy_src;
+} TychoWgpuSurface;
+
+static TychoWgpuSurface *tycho_as_surface(uint64_t p) {
+  TychoWgpuSurface *s = (TychoWgpuSurface *)(uintptr_t)p;
+  return (s && s->magic == TYCHO_WGPU_SURFACE_MAGIC) ? s : NULL;
+}
+
+// RHI texture format code for a WebGPU format, or -1 when the backend has no
+// name for it. This is the inverse of `tycho_format`.
+static int32_t tycho_format_code_of(WGPUTextureFormat format) {
+  switch (format) {
+    case WGPUTextureFormat_RGBA8Unorm: return 0;
+    case WGPUTextureFormat_BGRA8Unorm: return 1;
+    case WGPUTextureFormat_RGBA8UnormSrgb: return 2;
+    case WGPUTextureFormat_BGRA8UnormSrgb: return 3;
+    case WGPUTextureFormat_RGBA16Float: return 4;
+    case WGPUTextureFormat_RG16Float: return 5;
+    case WGPUTextureFormat_R8Unorm: return 6;
+    case WGPUTextureFormat_RGBA32Float: return 7;
+    case WGPUTextureFormat_Depth32Float: return 8;
+    case WGPUTextureFormat_Depth24PlusStencil8: return 9;
+    default: return -1;
+  }
+}
+
+// `platform` follows `tycho/window`: 0 = Linux, 1 = Windows, 2 = macOS. On Linux
+// the handle is the `wl_surface*` on Wayland and the X11 `Window` otherwise.
+MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_surface_create(uint64_t dev_p, int32_t platform,
+                                                      int32_t is_wayland, uint64_t display,
+                                                      uint64_t handle) {
+  TychoWgpuDevice *st = tycho_as_device(dev_p);
+  TychoWgpuSurface *out;
+  WGPUSurfaceDescriptor desc;
+  WGPUSurfaceSourceWindowsHWND win32;
+  WGPUSurfaceSourceMetalLayer metal;
+  WGPUSurfaceSourceXlibWindow xlib;
+  WGPUSurfaceSourceWaylandSurface wayland;
+  WGPUSurface surface;
+
+  if (!st || handle == 0) {
+    tycho_set_error("surface_create needs a device and a native window handle");
+    return 0;
+  }
+  memset(&desc, 0, sizeof desc);
+  desc.label = tycho_sv("tycho surface");
+  if (platform == 1) {
+    memset(&win32, 0, sizeof win32);
+    win32.chain.sType = WGPUSType_SurfaceSourceWindowsHWND;
+    win32.hinstance = (void *)(uintptr_t)display;
+    win32.hwnd = (void *)(uintptr_t)handle;
+    desc.nextInChain = &win32.chain;
+  } else if (platform == 2) {
+    memset(&metal, 0, sizeof metal);
+    metal.chain.sType = WGPUSType_SurfaceSourceMetalLayer;
+    metal.layer = (void *)(uintptr_t)handle;
+    desc.nextInChain = &metal.chain;
+  } else if (is_wayland) {
+    memset(&wayland, 0, sizeof wayland);
+    wayland.chain.sType = WGPUSType_SurfaceSourceWaylandSurface;
+    wayland.display = (void *)(uintptr_t)display;
+    wayland.surface = (void *)(uintptr_t)handle;
+    desc.nextInChain = &wayland.chain;
+  } else {
+    memset(&xlib, 0, sizeof xlib);
+    xlib.chain.sType = WGPUSType_SurfaceSourceXlibWindow;
+    xlib.display = (void *)(uintptr_t)display;
+    xlib.window = handle;
+    desc.nextInChain = &xlib.chain;
+  }
+
+  surface = g_api.InstanceCreateSurface(st->instance, &desc);
+  if (!surface) {
+    tycho_set_error("wgpuInstanceCreateSurface returned NULL for this window handle");
+    return 0;
+  }
+  out = (TychoWgpuSurface *)calloc(1, sizeof *out);
+  if (!out) {
+    g_api.SurfaceRelease(surface);
+    return 0;
+  }
+  out->magic = TYCHO_WGPU_SURFACE_MAGIC;
+  out->device = st;
+  out->handle = surface;
+  return (uint64_t)(uintptr_t)out;
+}
+
+// The format the surface will actually accept, preferring `requested_code`.
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_surface_preferred_format(uint64_t surf_p,
+                                                              int32_t requested_code) {
+  // Linear first: the Vulkan and DX12 backends hand out linear 8-bit swapchain
+  // formats, and a linear target keeps the bytes the examples assert on. An sRGB
+  // surface would encode a 0.1 clear to 0.35 and change every pixel test.
+  static const WGPUTextureFormat preference[] = {
+    WGPUTextureFormat_RGBA8Unorm,
+    WGPUTextureFormat_BGRA8Unorm,
+    WGPUTextureFormat_RGBA8UnormSrgb,
+    WGPUTextureFormat_BGRA8UnormSrgb,
+  };
+  TychoWgpuSurface *s = tycho_as_surface(surf_p);
+  WGPUSurfaceCapabilities caps;
+  int32_t chosen = -1;
+  size_t i, p;
+
+  if (!s) return requested_code;
+  if (!g_api.SurfaceGetCapabilities) return requested_code;
+  memset(&caps, 0, sizeof caps);
+  if (g_api.SurfaceGetCapabilities(s->handle, s->device->adapter, &caps) != WGPUStatus_Success) {
+    return requested_code;
+  }
+  for (i = 0; i < caps.formatCount; i++) {
+    if (tycho_format_code_of(caps.formats[i]) == requested_code) {
+      chosen = requested_code;
+      break;
+    }
+  }
+  for (p = 0; p < sizeof preference / sizeof preference[0] && chosen < 0; p++) {
+    for (i = 0; i < caps.formatCount; i++) {
+      if (caps.formats[i] == preference[p]) {
+        chosen = tycho_format_code_of(preference[p]);
+        break;
+      }
+    }
+  }
+  if (chosen < 0 && caps.formatCount > 0) chosen = tycho_format_code_of(caps.formats[0]);
+  if (g_api.SurfaceCapabilitiesFreeMembers) g_api.SurfaceCapabilitiesFreeMembers(caps);
+  return chosen < 0 ? requested_code : chosen;
+}
+
+// `present_mode`: 1 = Fifo, 2 = Mailbox, 3 = Immediate (RHI `PresentMode` order).
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_surface_configure(uint64_t surf_p, uint64_t dev_p,
+                                                       int32_t width, int32_t height,
+                                                       int32_t format_code, int32_t present_mode,
+                                                       int32_t copy_src) {
+  TychoWgpuSurface *s = tycho_as_surface(surf_p);
+  WGPUSurfaceConfiguration config;
+  WGPUTextureUsage usage;
+
+  if (!s || width <= 0 || height <= 0) return 0;
+  if (tycho_as_device(dev_p) != s->device) {
+    tycho_set_error("the surface belongs to a different WebGPU device");
+    return 0;
+  }
+  usage = WGPUTextureUsage_RenderAttachment;
+  if (copy_src != 0) usage |= WGPUTextureUsage_CopySrc;
+
+  memset(&config, 0, sizeof config);
+  config.device = s->device->device;
+  config.format = tycho_format(format_code);
+  config.usage = usage;
+  config.width = (uint32_t)width;
+  config.height = (uint32_t)height;
+  config.alphaMode = WGPUCompositeAlphaMode_Opaque;
+  switch (present_mode) {
+    case 2: config.presentMode = WGPUPresentMode_Mailbox; break;
+    case 3: config.presentMode = WGPUPresentMode_Immediate; break;
+    default: config.presentMode = WGPUPresentMode_Fifo; break;
+  }
+  g_api.SurfaceConfigure(s->handle, &config);
+  s->width = width;
+  s->height = height;
+  s->format = format_code;
+  s->copy_src = copy_src;
+  return 1;
+}
+
+// Acquires the back buffer as a borrowed texture wrapper: `owned` stays 0, so
+// destroying the wrapper does not release the surface's texture.
+MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_surface_acquire(uint64_t surf_p, uint64_t dev_p) {
+  TychoWgpuSurface *s = tycho_as_surface(surf_p);
+  TychoWgpuDevice *st = tycho_as_device(dev_p);
+  WGPUSurfaceTexture frame;
+  TychoWgpuTexture *tex;
+
+  if (!s || !st) return 0;
+  memset(&frame, 0, sizeof frame);
+  g_api.SurfaceGetCurrentTexture(s->handle, &frame);
+  if (frame.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
+      frame.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
+    tycho_set_error(
+      "wgpuSurfaceGetCurrentTexture returned status %d (an outdated surface needs "
+      "a reconfigure before the next frame)",
+      (int)frame.status);
+    return 0;
+  }
+  tex = (TychoWgpuTexture *)calloc(1, sizeof *tex);
+  if (!tex) {
+    g_api.TextureRelease(frame.texture);
+    return 0;
+  }
+  tex->magic = TYCHO_WGPU_TEXTURE_MAGIC;
+  tex->device = st;
+  tex->handle = frame.texture;
+  tex->width = s->width;
+  tex->height = s->height;
+  tex->format = s->format;
+  tex->usage = 1;
+  tex->owned = 0;
+  return (uint64_t)(uintptr_t)tex;
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_surface_present(uint64_t surf_p) {
+  TychoWgpuSurface *s = tycho_as_surface(surf_p);
+  if (!s) return 0;
+  if (g_api.SurfacePresent(s->handle) != WGPUStatus_Success) {
+    tycho_set_error("wgpuSurfacePresent failed");
+    return 0;
+  }
+  return 1;
+}
+
+MOONBIT_FFI_EXPORT void tycho_wgpu_surface_destroy(uint64_t p) {
+  TychoWgpuSurface *s = tycho_as_surface(p);
+  if (!s) return;
+  s->magic = 0;
+  g_api.SurfaceUnconfigure(s->handle);
+  g_api.SurfaceRelease(s->handle);
+  free(s);
 }

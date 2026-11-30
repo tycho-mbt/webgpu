@@ -595,3 +595,182 @@ pub fn Device::submit(self : Device, cmd : CommandList) -> Unit raise WgpuError 
 pub fn CommandList::destroy(self : CommandList) -> Unit {
   cmd_destroy_ffi(self.handle)
 }
+
+// ---------------------------------------------------------------------------
+// Surfaces (window presentation)
+// ---------------------------------------------------------------------------
+
+///|
+/// The platform whose window handle a surface is built from; the codes match
+/// `tycho/window`'s `Platform`.
+pub(all) enum Platform {
+  Linux
+  Windows
+  MacOS
+}
+
+///|
+pub fn Platform::code(self : Platform) -> Int {
+  match self {
+    Linux => 0
+    Windows => 1
+    MacOS => 2
+  }
+}
+
+///|
+pub(all) enum PresentMode {
+  Fifo
+  Mailbox
+  Immediate
+}
+
+///|
+pub fn PresentMode::code(self : PresentMode) -> Int {
+  match self {
+    Fifo => 1
+    Mailbox => 2
+    Immediate => 3
+  }
+}
+
+///|
+pub fn TextureFormat::from_code(code : Int) -> TextureFormat {
+  match code {
+    1 => BGRA8
+    2 => RGBA8Srgb
+    3 => BGRA8Srgb
+    4 => RGBA16F
+    5 => RG16F
+    6 => R8
+    7 => RGBA32F
+    8 => Depth32F
+    9 => Depth24Stencil8
+    _ => RGBA8
+  }
+}
+
+extern "c" fn surface_create_ffi(
+  device : UInt64,
+  platform : Int,
+  is_wayland : Int,
+  display : UInt64,
+  handle : UInt64,
+) -> UInt64 = "tycho_wgpu_surface_create"
+
+extern "c" fn surface_preferred_format_ffi(
+  surface : UInt64,
+  requested_code : Int,
+) -> Int32 = "tycho_wgpu_surface_preferred_format"
+
+extern "c" fn surface_configure_ffi(
+  surface : UInt64,
+  device : UInt64,
+  width : Int,
+  height : Int,
+  format_code : Int,
+  present_mode : Int,
+  copy_src : Int,
+) -> Int32 = "tycho_wgpu_surface_configure"
+
+extern "c" fn surface_acquire_ffi(surface : UInt64, device : UInt64) -> UInt64 = "tycho_wgpu_surface_acquire"
+
+extern "c" fn surface_present_ffi(surface : UInt64) -> Int32 = "tycho_wgpu_surface_present"
+
+extern "c" fn surface_destroy_ffi(surface : UInt64) = "tycho_wgpu_surface_destroy"
+
+///|
+/// A presentation surface for a native window. The native handles come straight
+/// from `tycho/window`: `display` is the `Display*` / `wl_display*` / `HINSTANCE`
+/// and `handle` the `Window` / `wl_surface*` / `HWND` / `CAMetalLayer*`.
+pub struct Surface {
+  priv handle : UInt64
+}
+
+///|
+pub fn Surface::create(
+  device : Device,
+  platform : Platform,
+  is_wayland : Bool,
+  display : UInt64,
+  handle : UInt64,
+) -> Surface raise WgpuError {
+  if !available() {
+    raise WgpuError::InitFailed(last_error())
+  }
+  let raw = surface_create_ffi(
+    device.handle,
+    platform.code(),
+    if is_wayland { 1 } else { 0 },
+    display,
+    handle,
+  )
+  if raw == (0 : UInt64) {
+    raise WgpuError::DeviceFailed(last_error())
+  }
+  { handle: raw }
+}
+
+///|
+/// The colour format this surface accepts, preferring `requested`. WebGPU
+/// surfaces are picky (BGRA on Windows/Vulkan, RGBA on Metal), so a caller must
+/// ask before configuring.
+pub fn Surface::preferred_format(
+  self : Surface,
+  requested : TextureFormat,
+) -> TextureFormat {
+  TextureFormat::from_code(surface_preferred_format_ffi(self.handle, requested.code()).to_int())
+}
+
+///|
+/// (Re)configures the swap chain. `copy_src` adds `COPY_SRC` to the back buffer
+/// usage, which is what `Texture::readback` needs for headless verification.
+pub fn Surface::configure(
+  self : Surface,
+  device : Device,
+  width : Int,
+  height : Int,
+  format : TextureFormat,
+  present_mode? : PresentMode = PresentMode::Fifo,
+  copy_src? : Bool = false,
+) -> Unit raise WgpuError {
+  if width <= 0 || height <= 0 {
+    raise WgpuError::InvalidArgument("surface size must be positive")
+  }
+  let ok = surface_configure_ffi(
+    self.handle,
+    device.handle,
+    width,
+    height,
+    format.code(),
+    present_mode.code(),
+    if copy_src { 1 } else { 0 },
+  )
+  if ok == 0 {
+    raise WgpuError::CommandFailed("configuring the WebGPU surface failed")
+  }
+}
+
+///|
+/// Acquires the next back buffer. The returned texture is borrowed from the
+/// surface: it must not outlive `present`, and `Texture::destroy` only drops the
+/// wrapper.
+pub fn Surface::acquire(self : Surface, device : Device) -> Texture raise WgpuError {
+  let raw = surface_acquire_ffi(self.handle, device.handle)
+  if raw == (0 : UInt64) {
+    raise WgpuError::CommandFailed(last_error())
+  }
+  { handle: raw }
+}
+
+///|
+pub fn Surface::present(self : Surface) -> Unit raise WgpuError {
+  if surface_present_ffi(self.handle) == 0 {
+    raise WgpuError::CommandFailed(last_error())
+  }
+}
+
+///|
+pub fn Surface::destroy(self : Surface) -> Unit {
+  surface_destroy_ffi(self.handle)
+}
