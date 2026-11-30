@@ -68,7 +68,7 @@ pub fn BufferUsage::vertex() -> Self
 pub struct CommandList {
   // private fields
 }
-pub fn CommandList::begin_pass(Self, Texture, load_op? : LoadOp, r? : Double, g? : Double, b? : Double, a? : Double, depth? : Texture?, depth_load_op? : LoadOp, depth_clear? : Double) -> Unit raise WgpuError
+pub fn CommandList::begin_pass(Self, Texture, load_op? : LoadOp, r? : Double, g? : Double, b? : Double, a? : Double, depth? : Texture?, depth_load_op? : LoadOp, depth_clear? : Double, resolve? : Texture?) -> Unit raise WgpuError
 pub fn CommandList::destroy(Self) -> Unit
 pub fn CommandList::draw(Self, Int32, instances? : Int32) -> Unit
 pub fn CommandList::draw_indexed(Self, Int32, instances? : Int32, first_index? : Int32, base_vertex? : Int32, first_instance? : Int32) -> Unit
@@ -102,7 +102,7 @@ pub fn Device::create_render_pipeline(Self, Shader, Shader?, vs_entry? : String,
 pub fn Device::create_sampler(Self, desc? : SamplerDesc) -> Sampler raise WgpuError
 pub fn Device::create_shader(Self, String) -> Shader raise WgpuError
 pub fn Device::create_shader_from_words(Self, FixedArray[UInt32]) -> Shader raise WgpuError
-pub fn Device::create_texture(Self, Int32, Int32, format? : TextureFormat, usage? : TextureUsage) -> Texture raise WgpuError
+pub fn Device::create_texture(Self, Int32, Int32, format? : TextureFormat, usage? : TextureUsage, samples? : Int32) -> Texture raise WgpuError
 pub fn Device::create_texture_with_data(Self, Int32, Int32, format? : TextureFormat, usage? : TextureUsage, data? : Bytes) -> Texture raise WgpuError
 pub fn Device::destroy(Self) -> Unit
 pub fn Device::is_lost(Self) -> Bool

@@ -126,6 +126,7 @@ extern "c" fn texture_create_ffi(
   height : Int,
   format_code : Int,
   usage_bits : Int,
+  samples : Int,
 ) -> UInt64 = "tycho_wgpu_texture_create"
 
 extern "c" fn texture_destroy_ffi(texture : UInt64) = "tycho_wgpu_texture_destroy"
@@ -166,6 +167,7 @@ extern "c" fn cmd_begin_pass_ffi(
   depth_texture : UInt64,
   depth_load_op : Int,
   depth_clear : Double,
+  resolve_texture : UInt64,
 ) -> Int32 = "tycho_wgpu_cmd_begin_pass"
 
 extern "c" fn cmd_set_pipeline_ffi(cmd : UInt64, pipeline : UInt64) = "tycho_wgpu_cmd_set_pipeline"
@@ -690,13 +692,24 @@ pub fn Device::create_texture(
   usage? : TextureUsage = TextureUsage::render_attachment()
   .combine(TextureUsage::copy_src())
   .combine(TextureUsage::sampled()),
+  samples? : Int = 1,
 ) -> Texture raise WgpuError {
   if width <= 0 || height <= 0 {
     raise WgpuError::InvalidArgument(
       "texture size must be positive, got \{width}x\{height}",
     )
   }
-  let handle = texture_create_ffi(self.handle, width, height, format.code(), usage.bits())
+  if samples != 1 && samples != 4 {
+    raise WgpuError::InvalidArgument("WebGPU accepts 1 or 4 samples per pixel")
+  }
+  let handle = texture_create_ffi(
+    self.handle,
+    width,
+    height,
+    format.code(),
+    usage.bits(),
+    samples,
+  )
   if handle == (0 : UInt64) {
     raise WgpuError::TextureFailed(last_error())
   }
@@ -1173,6 +1186,10 @@ pub fn LoadOp::code(self : LoadOp) -> Int {
 /// `depth` adds a depth/stencil attachment to the same pass; it has to be the
 /// texture the pipeline declared, and its contents are cleared to `depth_clear`
 /// unless `depth_load_op` is `Load`.
+///
+/// `resolve` is a single-sample texture the multisampled colour attachment is
+/// resolved into when the pass ends. WebGPU cannot read a multisampled texture
+/// back, so readback goes through the resolve target.
 pub fn CommandList::begin_pass(
   self : CommandList,
   target : Texture,
@@ -1184,8 +1201,13 @@ pub fn CommandList::begin_pass(
   depth? : Texture? = None,
   depth_load_op? : LoadOp = LoadOp::Clear,
   depth_clear? : Double = 1.0,
+  resolve? : Texture? = None,
 ) -> Unit raise WgpuError {
   let depth_handle = match depth {
+    Some(texture) => texture.handle
+    None => (0 : UInt64)
+  }
+  let resolve_handle = match resolve {
     Some(texture) => texture.handle
     None => (0 : UInt64)
   }
@@ -1200,6 +1222,7 @@ pub fn CommandList::begin_pass(
     depth_handle,
     depth_load_op.code(),
     depth_clear,
+    resolve_handle,
   ) == 0 {
     raise WgpuError::CommandFailed(last_error())
   }

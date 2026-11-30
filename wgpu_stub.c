@@ -757,6 +757,7 @@ typedef struct TychoWgpuTexture {
   int32_t height;
   int32_t format;
   int32_t usage;
+  int32_t samples;
   /// Default view, created with the texture so sampled bindings do not need a
   /// per-draw view. NULL for textures borrowed from a surface.
   WGPUTextureView view;
@@ -772,6 +773,7 @@ typedef struct TychoWgpuCmd {
   WGPURenderPassEncoder pass;
   WGPUTextureView view;
   WGPUTextureView depth_view;
+  WGPUTextureView resolve_view;
 } TychoWgpuCmd;
 
 static TychoWgpuShader *tycho_as_shader(uint64_t p) {
@@ -994,9 +996,11 @@ MOONBIT_FFI_EXPORT void tycho_wgpu_pipeline_destroy(uint64_t p) {
 // Textures
 // ---------------------------------------------------------------------------
 
+// `samples` is 1 or 4; a multisampled texture can only be a render attachment,
+// which is what the caller asks for when it passes 4.
 MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_texture_create(uint64_t dev_p, int32_t width,
                                                       int32_t height, int32_t format_code,
-                                                      int32_t usage_bits) {
+                                                      int32_t usage_bits, int32_t samples) {
   TychoWgpuDevice *st = tycho_as_device(dev_p);
   TychoWgpuTexture *tex;
   WGPUTextureDescriptor desc;
@@ -1015,7 +1019,7 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_texture_create(uint64_t dev_p, int32_t wi
   desc.size.depthOrArrayLayers = 1;
   desc.format = tycho_format(format_code);
   desc.mipLevelCount = 1;
-  desc.sampleCount = 1;
+  desc.sampleCount = samples > 1 ? (uint32_t)samples : 1u;
   tex->handle = g_api.DeviceCreateTexture(st->device, &desc);
   if (!tex->handle) {
     tycho_set_error("wgpuDeviceCreateTexture returned NULL");
@@ -1028,6 +1032,7 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_texture_create(uint64_t dev_p, int32_t wi
   tex->height = height;
   tex->format = format_code;
   tex->usage = usage_bits;
+  tex->samples = samples > 1 ? samples : 1;
   tex->owned = 1;
   tex->view = g_api.TextureCreateView(tex->handle, NULL);
   if (!tex->view) {
@@ -1154,10 +1159,13 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_cmd_create(uint64_t dev_p) {
 
 // `depth_tex_p == 0` means the pass has no depth attachment. `depth_load_op` is 1
 // for load, anything else clears to `depth_clear`.
+// `resolve_tex_p != 0` resolves a multisampled colour attachment into that
+// single-sample texture when the pass ends, which is how MSAA reaches readback.
 MOONBIT_FFI_EXPORT int32_t tycho_wgpu_cmd_begin_pass(uint64_t cmd_p, uint64_t tex_p,
                                                      int32_t load_op, double r, double g, double b,
                                                      double a, uint64_t depth_tex_p,
-                                                     int32_t depth_load_op, double depth_clear) {
+                                                     int32_t depth_load_op, double depth_clear,
+                                                     uint64_t resolve_tex_p) {
   TychoWgpuCmd *cmd = tycho_as_cmd(cmd_p);
   TychoWgpuTexture *tex = tycho_as_texture(tex_p);
   WGPURenderPassColorAttachment attachment;
@@ -1169,10 +1177,26 @@ MOONBIT_FFI_EXPORT int32_t tycho_wgpu_cmd_begin_pass(uint64_t cmd_p, uint64_t te
     tycho_set_error("wgpuTextureCreateView returned NULL");
     return 0;
   }
+  if (resolve_tex_p != 0) {
+    TychoWgpuTexture *resolve = tycho_as_texture(resolve_tex_p);
+    if (!resolve) {
+      tycho_set_error("begin_pass got a resolve target that is not a texture");
+      g_api.TextureViewRelease(cmd->view);
+      cmd->view = NULL;
+      return 0;
+    }
+    cmd->resolve_view = g_api.TextureCreateView(resolve->handle, NULL);
+    if (!cmd->resolve_view) {
+      tycho_set_error("wgpuTextureCreateView returned NULL for the resolve target");
+      g_api.TextureViewRelease(cmd->view);
+      cmd->view = NULL;
+      return 0;
+    }
+  }
   memset(&attachment, 0, sizeof attachment);
   attachment.view = cmd->view;
   attachment.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
-  attachment.resolveTarget = NULL;
+  attachment.resolveTarget = cmd->resolve_view;
   // 1 = load the existing contents, anything else clears.
   attachment.loadOp = load_op == 1 ? WGPULoadOp_Load : WGPULoadOp_Clear;
   attachment.storeOp = WGPUStoreOp_Store;
@@ -1220,6 +1244,10 @@ MOONBIT_FFI_EXPORT int32_t tycho_wgpu_cmd_begin_pass(uint64_t cmd_p, uint64_t te
   cmd->pass = g_api.CommandEncoderBeginRenderPass(cmd->encoder, &desc);
   if (!cmd->pass) {
     tycho_set_error("wgpuCommandEncoderBeginRenderPass returned NULL");
+    if (cmd->resolve_view) {
+      g_api.TextureViewRelease(cmd->resolve_view);
+      cmd->resolve_view = NULL;
+    }
     if (cmd->depth_view) {
       g_api.TextureViewRelease(cmd->depth_view);
       cmd->depth_view = NULL;
@@ -1258,6 +1286,10 @@ static void tycho_cmd_close_pass(TychoWgpuCmd *cmd) {
   if (cmd->depth_view) {
     g_api.TextureViewRelease(cmd->depth_view);
     cmd->depth_view = NULL;
+  }
+  if (cmd->resolve_view) {
+    g_api.TextureViewRelease(cmd->resolve_view);
+    cmd->resolve_view = NULL;
   }
 }
 
