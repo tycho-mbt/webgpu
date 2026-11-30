@@ -1,0 +1,104 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "laplaceliu/tycho_webgpu"
+
+// Values
+pub fn available() -> Bool
+
+pub fn last_error() -> String
+
+// Errors
+pub suberror WgpuError {
+  InitFailed(String)
+  DeviceFailed(String)
+  ShaderFailed(String)
+  PipelineFailed(String)
+  TextureFailed(String)
+  CommandFailed(String)
+  ReadbackFailed(String)
+  InvalidArgument(String)
+}
+pub impl Show for WgpuError
+
+// Types and methods
+pub struct CommandList {
+  // private fields
+}
+pub fn CommandList::begin_pass(Self, Texture, r? : Double, g? : Double, b? : Double, a? : Double) -> Unit raise WgpuError
+pub fn CommandList::destroy(Self) -> Unit
+pub fn CommandList::draw(Self, Int32, instances? : Int32) -> Unit
+pub fn CommandList::end_pass(Self) -> Unit raise WgpuError
+pub fn CommandList::set_pipeline(Self, Pipeline) -> Unit
+
+pub struct Device {
+  // private fields
+}
+pub fn Device::adapter_name(Self) -> String
+pub fn Device::backend_type(Self) -> Int32
+pub fn Device::create(String, validation? : Bool) -> Self raise WgpuError
+pub fn Device::create_command_list(Self) -> CommandList raise WgpuError
+pub fn Device::create_render_pipeline(Self, Shader, Shader, vs_entry? : String, fs_entry? : String, format? : TextureFormat, topology? : Topology) -> Pipeline raise WgpuError
+pub fn Device::create_shader(Self, String) -> Shader raise WgpuError
+pub fn Device::create_texture(Self, Int32, Int32, format? : TextureFormat, usage? : TextureUsage) -> Texture raise WgpuError
+pub fn Device::destroy(Self) -> Unit
+pub fn Device::is_lost(Self) -> Bool
+pub fn Device::max_texture_dimension_2d(Self) -> Int32
+pub fn Device::min_uniform_buffer_offset_alignment(Self) -> Int32
+pub fn Device::submit(Self, CommandList) -> Unit raise WgpuError
+pub fn Device::validation_errors(Self) -> Int32
+pub fn Device::wait_idle(Self) -> Bool
+
+pub struct Pipeline {
+  // private fields
+}
+pub fn Pipeline::destroy(Self) -> Unit
+
+pub struct Shader {
+  // private fields
+}
+pub fn Shader::destroy(Self) -> Unit
+
+pub struct Texture {
+  // private fields
+}
+pub fn Texture::destroy(Self) -> Unit
+pub fn Texture::height(Self) -> Int32
+pub fn Texture::readback(Self, Device) -> Bytes raise WgpuError
+pub fn Texture::width(Self) -> Int32
+
+pub(all) enum TextureFormat {
+  RGBA8
+  BGRA8
+  RGBA8Srgb
+  BGRA8Srgb
+  RGBA16F
+  RG16F
+  R8
+  RGBA32F
+  Depth32F
+  Depth24Stencil8
+}
+pub fn TextureFormat::code(Self) -> Int32
+
+pub(all) struct TextureUsage {
+  // private fields
+}
+pub fn TextureUsage::bits(Self) -> Int32
+pub fn TextureUsage::combine(Self, Self) -> Self
+pub fn TextureUsage::copy_dst() -> Self
+pub fn TextureUsage::copy_src() -> Self
+pub fn TextureUsage::render_attachment() -> Self
+pub fn TextureUsage::sampled() -> Self
+pub fn TextureUsage::storage() -> Self
+
+pub(all) enum Topology {
+  TriangleList
+  TriangleStrip
+  LineList
+  LineStrip
+  PointList
+}
+pub fn Topology::code(Self) -> Int32
+
+// Type aliases
+
+// Traits

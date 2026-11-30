@@ -1,0 +1,1104 @@
+// Native shim for laplaceliu/tycho_webgpu (M0: hand-written minimal surface).
+//
+// Zero link flags: the standard WebGPU C ABI declared by `webgpu.h` is resolved
+// at run time from wgpu-native (or Dawn), so `moon build` never needs the
+// library present and hosts without it report `available() == false` instead of
+// failing to build or link.
+//
+// Everything here is deliberately synchronous. The C API is callback driven
+// (adapter, device, buffer map), so each asynchronous call runs with
+// `WGPUCallbackMode_AllowProcessEvents` and the stub pumps
+// `wgpuInstanceProcessEvents` until the callback has fired.
+//
+// `wgpuInstanceWaitAny` would be the tidier primitive, but wgpu-native v29 does
+// not implement it (it panics from `unimplemented.rs`), while
+// `wgpuInstanceProcessEvents` is implemented by both wgpu-native and Dawn and is
+// what the callback modes are specified against. So the pump loop is the
+// portable choice, not a workaround.
+
+#if !defined(_WIN32)
+// `nanosleep` only needs this on strict ISO C builds; harmless elsewhere.
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "moonbit.h"
+
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#include <time.h>
+#endif
+
+// Keep the types and `WGPUProc*` typedefs, drop the extern declarations: every
+// call goes through the function-pointer table below, and unresolved externs
+// would otherwise fail at link time.
+#define WGPU_SKIP_DECLARATIONS 1
+#include "include/webgpu/wgpu.h"
+
+// ---------------------------------------------------------------------------
+// Diagnostics
+// ---------------------------------------------------------------------------
+
+static char g_error[512];
+
+static void tycho_set_error(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(g_error, sizeof g_error, fmt, ap);
+  va_end(ap);
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic loading
+// ---------------------------------------------------------------------------
+
+typedef struct TychoWgpuApi {
+  WGPUProcCreateInstance CreateInstance;
+  WGPUProcInstanceRequestAdapter InstanceRequestAdapter;
+  WGPUProcInstanceProcessEvents InstanceProcessEvents;
+  WGPUProcInstanceRelease InstanceRelease;
+  WGPUProcAdapterRequestDevice AdapterRequestDevice;
+  WGPUProcAdapterGetInfo AdapterGetInfo;
+  WGPUProcAdapterGetLimits AdapterGetLimits;
+  WGPUProcAdapterInfoFreeMembers AdapterInfoFreeMembers;
+  WGPUProcAdapterRelease AdapterRelease;
+  WGPUProcDeviceCreateShaderModule DeviceCreateShaderModule;
+  WGPUProcDeviceCreateRenderPipeline DeviceCreateRenderPipeline;
+  WGPUProcDeviceCreateBuffer DeviceCreateBuffer;
+  WGPUProcDeviceCreateTexture DeviceCreateTexture;
+  WGPUProcDeviceCreateCommandEncoder DeviceCreateCommandEncoder;
+  WGPUProcDeviceGetQueue DeviceGetQueue;
+  WGPUProcDeviceDestroy DeviceDestroy;
+  WGPUProcDeviceRelease DeviceRelease;
+  WGPUProcQueueSubmit QueueSubmit;
+  WGPUProcQueueWriteBuffer QueueWriteBuffer;
+  WGPUProcQueueOnSubmittedWorkDone QueueOnSubmittedWorkDone;
+  WGPUProcQueueRelease QueueRelease;
+  WGPUProcShaderModuleRelease ShaderModuleRelease;
+  WGPUProcRenderPipelineRelease RenderPipelineRelease;
+  WGPUProcBufferRelease BufferRelease;
+  WGPUProcBufferMapAsync BufferMapAsync;
+  WGPUProcBufferGetMappedRange BufferGetMappedRange;
+  WGPUProcBufferUnmap BufferUnmap;
+  WGPUProcTextureRelease TextureRelease;
+  WGPUProcTextureCreateView TextureCreateView;
+  WGPUProcTextureViewRelease TextureViewRelease;
+  WGPUProcCommandEncoderBeginRenderPass CommandEncoderBeginRenderPass;
+  WGPUProcCommandEncoderCopyTextureToBuffer CommandEncoderCopyTextureToBuffer;
+  WGPUProcCommandEncoderFinish CommandEncoderFinish;
+  WGPUProcCommandEncoderRelease CommandEncoderRelease;
+  WGPUProcCommandBufferRelease CommandBufferRelease;
+  WGPUProcRenderPassEncoderSetPipeline RenderPassEncoderSetPipeline;
+  WGPUProcRenderPassEncoderDraw RenderPassEncoderDraw;
+  WGPUProcRenderPassEncoderEnd RenderPassEncoderEnd;
+  WGPUProcRenderPassEncoderRelease RenderPassEncoderRelease;
+} TychoWgpuApi;
+
+static TychoWgpuApi g_api;
+static void *g_lib = NULL;
+// 0 = not tried yet, 1 = loaded, -1 = failed (the reason is in g_error).
+static int32_t g_state = 0;
+static const char *g_lib_path = NULL;
+
+static void *tycho_open(const char *path) {
+#if defined(_WIN32)
+  return (void *)LoadLibraryA(path);
+#else
+  return dlopen(path, RTLD_NOW | RTLD_LOCAL);
+#endif
+}
+
+static void tycho_close(void) {
+  if (!g_lib) return;
+#if defined(_WIN32)
+  FreeLibrary((HMODULE)g_lib);
+#else
+  dlclose(g_lib);
+#endif
+  g_lib = NULL;
+}
+
+static void *tycho_sym(const char *name) {
+#if defined(_WIN32)
+  return (void *)GetProcAddress((HMODULE)g_lib, name);
+#else
+  return dlsym(g_lib, name);
+#endif
+}
+
+#define TYCHO_REQUIRE(Field, Name)                       \
+  do {                                                   \
+    g_api.Field = (WGPUProc##Field)tycho_sym(Name);       \
+    if (g_api.Field == NULL) {                           \
+      tycho_set_error("%s does not export %s", g_lib_path, Name); \
+      return 0;                                          \
+    }                                                    \
+  } while (0)
+
+static int32_t tycho_resolve(void) {
+  TYCHO_REQUIRE(CreateInstance, "wgpuCreateInstance");
+  TYCHO_REQUIRE(InstanceRequestAdapter, "wgpuInstanceRequestAdapter");
+  TYCHO_REQUIRE(InstanceProcessEvents, "wgpuInstanceProcessEvents");
+  TYCHO_REQUIRE(InstanceRelease, "wgpuInstanceRelease");
+  TYCHO_REQUIRE(AdapterRequestDevice, "wgpuAdapterRequestDevice");
+  TYCHO_REQUIRE(AdapterRelease, "wgpuAdapterRelease");
+  TYCHO_REQUIRE(DeviceCreateShaderModule, "wgpuDeviceCreateShaderModule");
+  TYCHO_REQUIRE(DeviceCreateRenderPipeline, "wgpuDeviceCreateRenderPipeline");
+  TYCHO_REQUIRE(DeviceCreateBuffer, "wgpuDeviceCreateBuffer");
+  TYCHO_REQUIRE(DeviceCreateTexture, "wgpuDeviceCreateTexture");
+  TYCHO_REQUIRE(DeviceCreateCommandEncoder, "wgpuDeviceCreateCommandEncoder");
+  TYCHO_REQUIRE(DeviceGetQueue, "wgpuDeviceGetQueue");
+  TYCHO_REQUIRE(DeviceDestroy, "wgpuDeviceDestroy");
+  TYCHO_REQUIRE(DeviceRelease, "wgpuDeviceRelease");
+  TYCHO_REQUIRE(QueueSubmit, "wgpuQueueSubmit");
+  TYCHO_REQUIRE(QueueWriteBuffer, "wgpuQueueWriteBuffer");
+  TYCHO_REQUIRE(QueueOnSubmittedWorkDone, "wgpuQueueOnSubmittedWorkDone");
+  TYCHO_REQUIRE(QueueRelease, "wgpuQueueRelease");
+  TYCHO_REQUIRE(ShaderModuleRelease, "wgpuShaderModuleRelease");
+  TYCHO_REQUIRE(RenderPipelineRelease, "wgpuRenderPipelineRelease");
+  TYCHO_REQUIRE(BufferRelease, "wgpuBufferRelease");
+  TYCHO_REQUIRE(BufferMapAsync, "wgpuBufferMapAsync");
+  TYCHO_REQUIRE(BufferGetMappedRange, "wgpuBufferGetMappedRange");
+  TYCHO_REQUIRE(BufferUnmap, "wgpuBufferUnmap");
+  TYCHO_REQUIRE(TextureRelease, "wgpuTextureRelease");
+  TYCHO_REQUIRE(TextureCreateView, "wgpuTextureCreateView");
+  TYCHO_REQUIRE(TextureViewRelease, "wgpuTextureViewRelease");
+  TYCHO_REQUIRE(CommandEncoderBeginRenderPass, "wgpuCommandEncoderBeginRenderPass");
+  TYCHO_REQUIRE(CommandEncoderCopyTextureToBuffer, "wgpuCommandEncoderCopyTextureToBuffer");
+  TYCHO_REQUIRE(CommandEncoderFinish, "wgpuCommandEncoderFinish");
+  TYCHO_REQUIRE(CommandEncoderRelease, "wgpuCommandEncoderRelease");
+  TYCHO_REQUIRE(CommandBufferRelease, "wgpuCommandBufferRelease");
+  TYCHO_REQUIRE(RenderPassEncoderSetPipeline, "wgpuRenderPassEncoderSetPipeline");
+  TYCHO_REQUIRE(RenderPassEncoderDraw, "wgpuRenderPassEncoderDraw");
+  TYCHO_REQUIRE(RenderPassEncoderEnd, "wgpuRenderPassEncoderEnd");
+  TYCHO_REQUIRE(RenderPassEncoderRelease, "wgpuRenderPassEncoderRelease");
+  // Optional: only used to report a friendlier device name / limits.
+  g_api.AdapterGetInfo = (WGPUProcAdapterGetInfo)tycho_sym("wgpuAdapterGetInfo");
+  g_api.AdapterGetLimits = (WGPUProcAdapterGetLimits)tycho_sym("wgpuAdapterGetLimits");
+  g_api.AdapterInfoFreeMembers =
+    (WGPUProcAdapterInfoFreeMembers)tycho_sym("wgpuAdapterInfoFreeMembers");
+  return 1;
+}
+
+static int32_t tycho_ensure_loaded(void) {
+  static const char *candidates[] = {
+#if defined(_WIN32)
+    "wgpu_native.dll",
+    "webgpu_dawn.dll",
+#elif defined(__APPLE__)
+    "libwgpu_native.dylib",
+    "libwebgpu_dawn.dylib",
+#else
+    "libwgpu_native.so",
+    "libwebgpu_dawn.so",
+#endif
+  };
+  const char *env;
+  size_t i;
+
+  if (g_state == 1) return 1;
+  if (g_state == -1) return 0;
+
+  env = getenv("TYCHO_WGPU_LIB");
+  if (env && env[0]) {
+    g_lib = tycho_open(env);
+    if (g_lib) {
+      g_lib_path = env;
+    } else {
+      tycho_set_error("cannot load TYCHO_WGPU_LIB=%s", env);
+      g_state = -1;
+      return 0;
+    }
+  } else {
+    for (i = 0; i < sizeof candidates / sizeof candidates[0]; i++) {
+      g_lib = tycho_open(candidates[i]);
+      if (g_lib) {
+        g_lib_path = candidates[i];
+        break;
+      }
+    }
+    if (!g_lib) {
+      tycho_set_error(
+        "no WebGPU native library found (tried %s, %s); set TYCHO_WGPU_LIB to "
+        "libwgpu_native.so / wgpu_native.dll / libwgpu_native.dylib",
+        candidates[0], candidates[1]);
+      g_state = -1;
+      return 0;
+    }
+  }
+
+  if (!tycho_resolve()) {
+    tycho_close();
+    g_state = -1;
+    return 0;
+  }
+  g_state = 1;
+  return 1;
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+static WGPUStringView tycho_sv(const char *s) {
+  WGPUStringView v;
+  v.data = s;
+  v.length = s ? strlen(s) : 0;
+  return v;
+}
+
+static WGPUStringView tycho_sv_len(const uint8_t *p, int32_t len) {
+  WGPUStringView v;
+  v.data = (const char *)p;
+  v.length = (p && len > 0) ? (size_t)len : 0;
+  return v;
+}
+
+// Copies a message view produced by the implementation into a plain buffer.
+static void tycho_copy_message(char *dst, size_t cap, WGPUStringView m) {
+  size_t n;
+  if (cap == 0) return;
+  n = 0;
+  if (m.data != NULL) {
+    n = (m.length == WGPU_STRLEN) ? strlen(m.data) : m.length;
+  }
+  if (n >= cap) n = cap - 1;
+  if (n) memcpy(dst, m.data, n);
+  dst[n] = 0;
+}
+
+static void tycho_sleep_ms(int32_t ms) {
+#if defined(_WIN32)
+  Sleep((DWORD)ms);
+#else
+  struct timespec ts;
+  ts.tv_sec = ms / 1000;
+  ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+  nanosleep(&ts, NULL);
+#endif
+}
+
+// Pumps the instance event loop until `flag` flips (set by a callback) or the
+// timeout expires. wgpu-native dispatches `AllowProcessEvents` callbacks from
+// inside `wgpuInstanceProcessEvents`, and Dawn does the same, so this is the
+// portable way to turn the callback API into a blocking call.
+#define TYCHO_WAIT_TIMEOUT_MS 30000
+
+static int32_t tycho_pump_until(WGPUInstance instance, volatile int32_t *flag) {
+  int32_t waited = 0;
+  while (*flag == 0) {
+    g_api.InstanceProcessEvents(instance);
+    if (*flag != 0) break;
+    if (waited >= TYCHO_WAIT_TIMEOUT_MS) {
+      tycho_set_error("timed out after %d ms waiting for a WebGPU callback",
+                      TYCHO_WAIT_TIMEOUT_MS);
+      return 0;
+    }
+    tycho_sleep_ms(1);
+    waited += 1;
+  }
+  return 1;
+}
+
+// `TextureFormat` ordinals are the backend-neutral encoding shared with the RHI
+// (and with the DX12 shim), so keep the two tables in sync.
+static WGPUTextureFormat tycho_format(int32_t code) {
+  switch (code) {
+    case 0: return WGPUTextureFormat_RGBA8Unorm;
+    case 1: return WGPUTextureFormat_BGRA8Unorm;
+    case 2: return WGPUTextureFormat_RGBA8UnormSrgb;
+    case 3: return WGPUTextureFormat_BGRA8UnormSrgb;
+    case 4: return WGPUTextureFormat_RGBA16Float;
+    case 5: return WGPUTextureFormat_RG16Float;
+    case 6: return WGPUTextureFormat_R8Unorm;
+    case 7: return WGPUTextureFormat_RGBA32Float;
+    case 8: return WGPUTextureFormat_Depth32Float;
+    case 9: return WGPUTextureFormat_Depth24PlusStencil8;
+    default: return WGPUTextureFormat_RGBA8Unorm;
+  }
+}
+
+static WGPUPrimitiveTopology tycho_topology(int32_t code) {
+  switch (code) {
+    case 1: return WGPUPrimitiveTopology_TriangleStrip;
+    case 2: return WGPUPrimitiveTopology_LineList;
+    case 3: return WGPUPrimitiveTopology_LineStrip;
+    case 4: return WGPUPrimitiveTopology_PointList;
+    default: return WGPUPrimitiveTopology_TriangleList;
+  }
+}
+
+// Texture usage bits as defined by the MoonBit side.
+static WGPUTextureUsage tycho_texture_usage(int32_t bits) {
+  WGPUTextureUsage usage = 0;
+  if (bits & 1) usage |= WGPUTextureUsage_RenderAttachment;
+  if (bits & 2) usage |= WGPUTextureUsage_CopySrc;
+  if (bits & 4) usage |= WGPUTextureUsage_CopyDst;
+  if (bits & 8) usage |= WGPUTextureUsage_TextureBinding;
+  if (bits & 16) usage |= WGPUTextureUsage_StorageBinding;
+  if (usage == 0) usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc;
+  return usage;
+}
+
+// ---------------------------------------------------------------------------
+// Device
+// ---------------------------------------------------------------------------
+
+#define TYCHO_WGPU_DEVICE_MAGIC 0x57504755u  // "WPGU"
+
+typedef struct TychoWgpuDevice {
+  uint32_t magic;
+  WGPUInstance instance;
+  WGPUAdapter adapter;
+  WGPUDevice device;
+  WGPUQueue queue;
+  int32_t validation_errors;
+  int32_t device_lost;
+  int32_t backend_type;
+  int32_t max_texture_dimension_2d;
+  int32_t min_uniform_offset_alignment;
+  char adapter_name[160];
+} TychoWgpuDevice;
+
+static TychoWgpuDevice *tycho_as_device(uint64_t p) {
+  TychoWgpuDevice *d = (TychoWgpuDevice *)(uintptr_t)p;
+  if (!d || d->magic != TYCHO_WGPU_DEVICE_MAGIC) return NULL;
+  return d;
+}
+
+typedef struct TychoWgpuRequest {
+  volatile int32_t done;
+  int32_t status;
+  WGPUAdapter adapter;
+  WGPUDevice device;
+  char message[256];
+} TychoWgpuRequest;
+
+static void tycho_on_adapter(WGPURequestAdapterStatus status, WGPUAdapter adapter,
+                             WGPUStringView message, void *u1, void *u2) {
+  TychoWgpuRequest *req = (TychoWgpuRequest *)u1;
+  (void)u2;
+  if (!req) return;
+  req->status = (int32_t)status;
+  req->adapter = adapter;
+  tycho_copy_message(req->message, sizeof req->message, message);
+  req->done = 1;
+}
+
+static void tycho_on_device(WGPURequestDeviceStatus status, WGPUDevice device,
+                            WGPUStringView message, void *u1, void *u2) {
+  TychoWgpuRequest *req = (TychoWgpuRequest *)u1;
+  (void)u2;
+  if (!req) return;
+  req->status = (int32_t)status;
+  req->device = device;
+  tycho_copy_message(req->message, sizeof req->message, message);
+  req->done = 1;
+}
+
+static void tycho_on_uncaptured_error(WGPUDevice const *device, WGPUErrorType type,
+                                      WGPUStringView message, void *u1, void *u2) {
+  TychoWgpuDevice *st = (TychoWgpuDevice *)u1;
+  char text[256];
+  (void)device;
+  (void)u2;
+  if (!st) return;
+  st->validation_errors += 1;
+  tycho_copy_message(text, sizeof text, message);
+  if (text[0]) fprintf(stderr, "[tycho_webgpu] uncaptured error (%d): %s\n", (int)type, text);
+}
+
+static void tycho_on_device_lost(WGPUDevice const *device, WGPUDeviceLostReason reason,
+                                 WGPUStringView message, void *u1, void *u2) {
+  TychoWgpuDevice *st = (TychoWgpuDevice *)u1;
+  char text[256];
+  (void)device;
+  (void)u2;
+  if (!st) return;
+  st->device_lost = 1;
+  tycho_copy_message(text, sizeof text, message);
+  if (reason != WGPUDeviceLostReason_Destroyed) {
+    st->validation_errors += 1;
+    if (text[0]) fprintf(stderr, "[tycho_webgpu] device lost (%d): %s\n", (int)reason, text);
+  }
+}
+
+typedef struct TychoWgpuAsync {
+  volatile int32_t done;
+  int32_t status;
+} TychoWgpuAsync;
+
+static void tycho_on_work_done(WGPUQueueWorkDoneStatus status, WGPUStringView message,
+                               void *u1, void *u2) {
+  TychoWgpuAsync *async = (TychoWgpuAsync *)u1;
+  (void)u2;
+  (void)message;
+  if (!async) return;
+  async->status = (int32_t)status;
+  async->done = 1;
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_init(void) {
+  return tycho_ensure_loaded() ? 1 : 0;
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t tycho_wgpu_last_error_bytes(void) {
+  size_t n = strlen(g_error);
+  moonbit_bytes_t out = moonbit_make_bytes((int32_t)n, 0);
+  if (out && n) memcpy(out, g_error, n);
+  return out;
+}
+
+MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_device_create(const uint8_t *app_name, int32_t len,
+                                                     int32_t validation) {
+  TychoWgpuDevice *st;
+  WGPUInstanceDescriptor instance_desc;
+  WGPURequestAdapterOptions adapter_opts;
+  WGPURequestAdapterCallbackInfo adapter_ci;
+  WGPUDeviceDescriptor device_desc;
+  WGPURequestDeviceCallbackInfo device_ci;
+  TychoWgpuRequest req;
+  WGPUAdapterInfo info;
+  WGPULimits limits;
+
+  (void)validation;  // WebGPU validation is always on; the flag is API parity.
+  if (!tycho_ensure_loaded()) return 0;
+
+  st = (TychoWgpuDevice *)calloc(1, sizeof *st);
+  if (!st) {
+    tycho_set_error("out of memory allocating the WebGPU device");
+    return 0;
+  }
+  st->magic = TYCHO_WGPU_DEVICE_MAGIC;
+  st->max_texture_dimension_2d = 8192;
+  st->min_uniform_offset_alignment = 256;
+
+  memset(&instance_desc, 0, sizeof instance_desc);
+  st->instance = g_api.CreateInstance(&instance_desc);
+  if (!st->instance) {
+    tycho_set_error("wgpuCreateInstance returned NULL");
+    free(st);
+    return 0;
+  }
+
+  memset(&req, 0, sizeof req);
+  memset(&adapter_opts, 0, sizeof adapter_opts);
+  adapter_opts.featureLevel = WGPUFeatureLevel_Core;
+  adapter_opts.powerPreference = WGPUPowerPreference_HighPerformance;
+  memset(&adapter_ci, 0, sizeof adapter_ci);
+  adapter_ci.mode = WGPUCallbackMode_AllowProcessEvents;
+  adapter_ci.callback = tycho_on_adapter;
+  adapter_ci.userdata1 = &req;
+  (void)g_api.InstanceRequestAdapter(st->instance, &adapter_opts, adapter_ci);
+  if (!tycho_pump_until(st->instance, &req.done) ||
+      req.status != (int32_t)WGPURequestAdapterStatus_Success || !req.adapter) {
+    tycho_set_error("no WebGPU adapter: %s", req.message[0] ? req.message : "request failed");
+    g_api.InstanceRelease(st->instance);
+    free(st);
+    return 0;
+  }
+  st->adapter = req.adapter;
+
+  memset(&info, 0, sizeof info);
+  if (g_api.AdapterGetInfo && g_api.AdapterGetInfo(st->adapter, &info) == WGPUStatus_Success) {
+    WGPUStringView name = info.device;
+    if ((name.data == NULL || name.length == 0) && info.description.data != NULL) {
+      name = info.description;
+    }
+    tycho_copy_message(st->adapter_name, sizeof st->adapter_name, name);
+    st->backend_type = (int32_t)info.backendType;
+    if (g_api.AdapterInfoFreeMembers) g_api.AdapterInfoFreeMembers(info);
+  }
+  if (st->adapter_name[0] == 0) snprintf(st->adapter_name, sizeof st->adapter_name, "WebGPU adapter");
+
+  memset(&limits, 0, sizeof limits);
+  if (g_api.AdapterGetLimits && g_api.AdapterGetLimits(st->adapter, &limits) == WGPUStatus_Success) {
+    if (limits.maxTextureDimension2D > 0) {
+      st->max_texture_dimension_2d = (int32_t)limits.maxTextureDimension2D;
+    }
+    if (limits.minUniformBufferOffsetAlignment > 0) {
+      st->min_uniform_offset_alignment = (int32_t)limits.minUniformBufferOffsetAlignment;
+    }
+  }
+
+  memset(&req, 0, sizeof req);
+  memset(&device_desc, 0, sizeof device_desc);
+  device_desc.label = tycho_sv_len(app_name, len);
+  device_desc.defaultQueue.label = tycho_sv("tycho queue");
+  device_desc.requiredLimits = NULL;
+  device_desc.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
+  device_desc.deviceLostCallbackInfo.callback = tycho_on_device_lost;
+  device_desc.deviceLostCallbackInfo.userdata1 = st;
+  device_desc.uncapturedErrorCallbackInfo.callback = tycho_on_uncaptured_error;
+  device_desc.uncapturedErrorCallbackInfo.userdata1 = st;
+
+  memset(&device_ci, 0, sizeof device_ci);
+  device_ci.mode = WGPUCallbackMode_AllowProcessEvents;
+  device_ci.callback = tycho_on_device;
+  device_ci.userdata1 = &req;
+  (void)g_api.AdapterRequestDevice(st->adapter, &device_desc, device_ci);
+  if (!tycho_pump_until(st->instance, &req.done) ||
+      req.status != (int32_t)WGPURequestDeviceStatus_Success || !req.device) {
+    tycho_set_error("no WebGPU device: %s", req.message[0] ? req.message : "request failed");
+    g_api.AdapterRelease(st->adapter);
+    g_api.InstanceRelease(st->instance);
+    free(st);
+    return 0;
+  }
+  st->device = req.device;
+  st->queue = g_api.DeviceGetQueue(st->device);
+  if (!st->queue) {
+    tycho_set_error("wgpuDeviceGetQueue returned NULL");
+    g_api.DeviceDestroy(st->device);
+    g_api.DeviceRelease(st->device);
+    g_api.AdapterRelease(st->adapter);
+    g_api.InstanceRelease(st->instance);
+    free(st);
+    return 0;
+  }
+  return (uint64_t)(uintptr_t)st;
+}
+
+MOONBIT_FFI_EXPORT void tycho_wgpu_device_destroy(uint64_t p) {
+  TychoWgpuDevice *st = tycho_as_device(p);
+  if (!st) return;
+  st->magic = 0;
+  if (st->queue) g_api.QueueRelease(st->queue);
+  if (st->device) {
+    g_api.DeviceDestroy(st->device);
+    g_api.DeviceRelease(st->device);
+  }
+  if (st->adapter) g_api.AdapterRelease(st->adapter);
+  if (st->instance) g_api.InstanceRelease(st->instance);
+  free(st);
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_device_wait_idle(uint64_t p) {
+  TychoWgpuDevice *st = tycho_as_device(p);
+  WGPUQueueWorkDoneCallbackInfo ci;
+  TychoWgpuAsync async;
+  if (!st || !st->queue) return 0;
+  memset(&async, 0, sizeof async);
+  async.status = (int32_t)WGPUQueueWorkDoneStatus_Error;
+  memset(&ci, 0, sizeof ci);
+  ci.mode = WGPUCallbackMode_AllowProcessEvents;
+  ci.callback = tycho_on_work_done;
+  ci.userdata1 = &async;
+  (void)g_api.QueueOnSubmittedWorkDone(st->queue, ci);
+  if (!tycho_pump_until(st->instance, &async.done)) return 0;
+  return async.status == (int32_t)WGPUQueueWorkDoneStatus_Success ? 1 : 0;
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_device_validation_errors(uint64_t p) {
+  TychoWgpuDevice *st = tycho_as_device(p);
+  return st ? st->validation_errors : -1;
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_device_lost(uint64_t p) {
+  TychoWgpuDevice *st = tycho_as_device(p);
+  return st ? st->device_lost : 0;
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_device_backend_type(uint64_t p) {
+  TychoWgpuDevice *st = tycho_as_device(p);
+  return st ? st->backend_type : 0;
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_device_max_texture_dimension_2d(uint64_t p) {
+  TychoWgpuDevice *st = tycho_as_device(p);
+  return st ? st->max_texture_dimension_2d : 0;
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_device_min_uniform_offset_alignment(uint64_t p) {
+  TychoWgpuDevice *st = tycho_as_device(p);
+  return st ? st->min_uniform_offset_alignment : 0;
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t tycho_wgpu_device_adapter_name(uint64_t p) {
+  TychoWgpuDevice *st = tycho_as_device(p);
+  size_t n;
+  moonbit_bytes_t out;
+  if (!st) return moonbit_make_bytes(0, 0);
+  n = strlen(st->adapter_name);
+  out = moonbit_make_bytes((int32_t)n, 0);
+  if (out && n) memcpy(out, st->adapter_name, n);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Shaders and pipelines
+// ---------------------------------------------------------------------------
+
+#define TYCHO_WGPU_SHADER_MAGIC 0x53484452u   // "SHDR"
+#define TYCHO_WGPU_PIPE_MAGIC 0x50495045u     // "PIPE"
+#define TYCHO_WGPU_TEXTURE_MAGIC 0x54455854u  // "TEXT"
+#define TYCHO_WGPU_CMD_MAGIC 0x434D4431u      // "CMD1"
+
+typedef struct TychoWgpuShader {
+  uint32_t magic;
+  TychoWgpuDevice *device;
+  WGPUShaderModule handle;
+} TychoWgpuShader;
+
+typedef struct TychoWgpuPipeline {
+  uint32_t magic;
+  TychoWgpuDevice *device;
+  WGPURenderPipeline handle;
+  int32_t format;
+  int32_t topology;
+} TychoWgpuPipeline;
+
+typedef struct TychoWgpuTexture {
+  uint32_t magic;
+  TychoWgpuDevice *device;
+  WGPUTexture handle;
+  int32_t width;
+  int32_t height;
+  int32_t format;
+  int32_t usage;
+} TychoWgpuTexture;
+
+typedef struct TychoWgpuCmd {
+  uint32_t magic;
+  TychoWgpuDevice *device;
+  WGPUCommandEncoder encoder;
+  WGPURenderPassEncoder pass;
+  WGPUTextureView view;
+} TychoWgpuCmd;
+
+static TychoWgpuShader *tycho_as_shader(uint64_t p) {
+  TychoWgpuShader *s = (TychoWgpuShader *)(uintptr_t)p;
+  return (s && s->magic == TYCHO_WGPU_SHADER_MAGIC) ? s : NULL;
+}
+
+static TychoWgpuPipeline *tycho_as_pipeline(uint64_t p) {
+  TychoWgpuPipeline *s = (TychoWgpuPipeline *)(uintptr_t)p;
+  return (s && s->magic == TYCHO_WGPU_PIPE_MAGIC) ? s : NULL;
+}
+
+static TychoWgpuTexture *tycho_as_texture(uint64_t p) {
+  TychoWgpuTexture *s = (TychoWgpuTexture *)(uintptr_t)p;
+  return (s && s->magic == TYCHO_WGPU_TEXTURE_MAGIC) ? s : NULL;
+}
+
+static TychoWgpuCmd *tycho_as_cmd(uint64_t p) {
+  TychoWgpuCmd *s = (TychoWgpuCmd *)(uintptr_t)p;
+  return (s && s->magic == TYCHO_WGPU_CMD_MAGIC) ? s : NULL;
+}
+
+MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_shader_create(uint64_t dev_p, const uint8_t *code,
+                                                     int32_t len) {
+  TychoWgpuDevice *st = tycho_as_device(dev_p);
+  TychoWgpuShader *shader;
+  WGPUShaderModuleDescriptor desc;
+  WGPUShaderSourceWGSL wgsl;
+  if (!st || !code || len <= 0) {
+    tycho_set_error("shader_create needs a device and a non-empty WGSL source");
+    return 0;
+  }
+  shader = (TychoWgpuShader *)calloc(1, sizeof *shader);
+  if (!shader) return 0;
+  memset(&wgsl, 0, sizeof wgsl);
+  wgsl.chain.sType = WGPUSType_ShaderSourceWGSL;
+  wgsl.chain.next = NULL;
+  wgsl.code = tycho_sv_len(code, len);
+  memset(&desc, 0, sizeof desc);
+  desc.nextInChain = &wgsl.chain;
+  desc.label = tycho_sv("tycho wgsl");
+  shader->handle = g_api.DeviceCreateShaderModule(st->device, &desc);
+  if (!shader->handle) {
+    tycho_set_error("wgpuDeviceCreateShaderModule returned NULL");
+    free(shader);
+    return 0;
+  }
+  shader->magic = TYCHO_WGPU_SHADER_MAGIC;
+  shader->device = st;
+  return (uint64_t)(uintptr_t)shader;
+}
+
+MOONBIT_FFI_EXPORT void tycho_wgpu_shader_destroy(uint64_t p) {
+  TychoWgpuShader *s = tycho_as_shader(p);
+  if (!s) return;
+  s->magic = 0;
+  g_api.ShaderModuleRelease(s->handle);
+  free(s);
+}
+
+MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_render_pipeline_create(
+  uint64_t dev_p, uint64_t vs_p, uint64_t fs_p, const uint8_t *vs_entry, int32_t vs_len,
+  const uint8_t *fs_entry, int32_t fs_len, int32_t format_code, int32_t topology_code) {
+  TychoWgpuDevice *st = tycho_as_device(dev_p);
+  TychoWgpuShader *vs = tycho_as_shader(vs_p);
+  TychoWgpuShader *fs = tycho_as_shader(fs_p);
+  TychoWgpuPipeline *pipe;
+  WGPURenderPipelineDescriptor desc;
+  WGPUColorTargetState target;
+  WGPUFragmentState fragment;
+
+  if (!st || !vs || !fs) {
+    tycho_set_error("render_pipeline_create needs a device plus vertex and fragment shaders");
+    return 0;
+  }
+  pipe = (TychoWgpuPipeline *)calloc(1, sizeof *pipe);
+  if (!pipe) return 0;
+
+  memset(&target, 0, sizeof target);
+  target.format = tycho_format(format_code);
+  target.writeMask = WGPUColorWriteMask_All;
+  target.blend = NULL;
+
+  memset(&fragment, 0, sizeof fragment);
+  fragment.module = fs->handle;
+  fragment.entryPoint = tycho_sv_len(fs_entry, fs_len);
+  fragment.targetCount = 1;
+  fragment.targets = &target;
+
+  memset(&desc, 0, sizeof desc);
+  // `layout = NULL` is WebGPU's "auto layout": the bind group layout is derived
+  // from the shader's @group/@binding declarations and read back with
+  // wgpuRenderPipelineGetBindGroupLayout once bind groups are needed.
+  desc.layout = NULL;
+  desc.label = tycho_sv("tycho render pipeline");
+  desc.vertex.module = vs->handle;
+  desc.vertex.entryPoint = tycho_sv_len(vs_entry, vs_len);
+  desc.vertex.bufferCount = 0;
+  desc.vertex.buffers = NULL;
+  desc.primitive.topology = tycho_topology(topology_code);
+  desc.primitive.stripIndexFormat = WGPUIndexFormat_Undefined;
+  desc.primitive.frontFace = WGPUFrontFace_CCW;
+  desc.primitive.cullMode = WGPUCullMode_None;
+  desc.multisample.count = 1;
+  desc.multisample.mask = 0xFFFFFFFFu;
+  desc.multisample.alphaToCoverageEnabled = WGPU_FALSE;
+  desc.fragment = &fragment;
+
+  pipe->handle = g_api.DeviceCreateRenderPipeline(st->device, &desc);
+  if (!pipe->handle) {
+    tycho_set_error("wgpuDeviceCreateRenderPipeline returned NULL (check the WGSL source)");
+    free(pipe);
+    return 0;
+  }
+  pipe->magic = TYCHO_WGPU_PIPE_MAGIC;
+  pipe->device = st;
+  pipe->format = format_code;
+  pipe->topology = topology_code;
+  return (uint64_t)(uintptr_t)pipe;
+}
+
+MOONBIT_FFI_EXPORT void tycho_wgpu_pipeline_destroy(uint64_t p) {
+  TychoWgpuPipeline *s = tycho_as_pipeline(p);
+  if (!s) return;
+  s->magic = 0;
+  g_api.RenderPipelineRelease(s->handle);
+  free(s);
+}
+
+// ---------------------------------------------------------------------------
+// Textures
+// ---------------------------------------------------------------------------
+
+MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_texture_create(uint64_t dev_p, int32_t width,
+                                                      int32_t height, int32_t format_code,
+                                                      int32_t usage_bits) {
+  TychoWgpuDevice *st = tycho_as_device(dev_p);
+  TychoWgpuTexture *tex;
+  WGPUTextureDescriptor desc;
+  if (!st || width <= 0 || height <= 0) {
+    tycho_set_error("texture_create needs a device and a positive size");
+    return 0;
+  }
+  tex = (TychoWgpuTexture *)calloc(1, sizeof *tex);
+  if (!tex) return 0;
+  memset(&desc, 0, sizeof desc);
+  desc.label = tycho_sv("tycho texture");
+  desc.usage = tycho_texture_usage(usage_bits);
+  desc.dimension = WGPUTextureDimension_2D;
+  desc.size.width = (uint32_t)width;
+  desc.size.height = (uint32_t)height;
+  desc.size.depthOrArrayLayers = 1;
+  desc.format = tycho_format(format_code);
+  desc.mipLevelCount = 1;
+  desc.sampleCount = 1;
+  tex->handle = g_api.DeviceCreateTexture(st->device, &desc);
+  if (!tex->handle) {
+    tycho_set_error("wgpuDeviceCreateTexture returned NULL");
+    free(tex);
+    return 0;
+  }
+  tex->magic = TYCHO_WGPU_TEXTURE_MAGIC;
+  tex->device = st;
+  tex->width = width;
+  tex->height = height;
+  tex->format = format_code;
+  tex->usage = usage_bits;
+  return (uint64_t)(uintptr_t)tex;
+}
+
+MOONBIT_FFI_EXPORT void tycho_wgpu_texture_destroy(uint64_t p) {
+  TychoWgpuTexture *s = tycho_as_texture(p);
+  if (!s) return;
+  s->magic = 0;
+  g_api.TextureRelease(s->handle);
+  free(s);
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_texture_width(uint64_t p) {
+  TychoWgpuTexture *s = tycho_as_texture(p);
+  return s ? s->width : 0;
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_texture_height(uint64_t p) {
+  TychoWgpuTexture *s = tycho_as_texture(p);
+  return s ? s->height : 0;
+}
+
+// ---------------------------------------------------------------------------
+// Command recording
+// ---------------------------------------------------------------------------
+
+MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_cmd_create(uint64_t dev_p) {
+  TychoWgpuDevice *st = tycho_as_device(dev_p);
+  TychoWgpuCmd *cmd;
+  if (!st) return 0;
+  cmd = (TychoWgpuCmd *)calloc(1, sizeof *cmd);
+  if (!cmd) return 0;
+  cmd->encoder = g_api.DeviceCreateCommandEncoder(st->device, NULL);
+  if (!cmd->encoder) {
+    tycho_set_error("wgpuDeviceCreateCommandEncoder returned NULL");
+    free(cmd);
+    return 0;
+  }
+  cmd->magic = TYCHO_WGPU_CMD_MAGIC;
+  cmd->device = st;
+  return (uint64_t)(uintptr_t)cmd;
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_cmd_begin_pass(uint64_t cmd_p, uint64_t tex_p, double r,
+                                                     double g, double b, double a) {
+  TychoWgpuCmd *cmd = tycho_as_cmd(cmd_p);
+  TychoWgpuTexture *tex = tycho_as_texture(tex_p);
+  WGPURenderPassColorAttachment attachment;
+  WGPURenderPassDescriptor desc;
+  if (!cmd || !tex || cmd->pass) return 0;
+  cmd->view = g_api.TextureCreateView(tex->handle, NULL);
+  if (!cmd->view) {
+    tycho_set_error("wgpuTextureCreateView returned NULL");
+    return 0;
+  }
+  memset(&attachment, 0, sizeof attachment);
+  attachment.view = cmd->view;
+  attachment.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+  attachment.resolveTarget = NULL;
+  attachment.loadOp = WGPULoadOp_Clear;
+  attachment.storeOp = WGPUStoreOp_Store;
+  attachment.clearValue.r = r;
+  attachment.clearValue.g = g;
+  attachment.clearValue.b = b;
+  attachment.clearValue.a = a;
+
+  memset(&desc, 0, sizeof desc);
+  desc.label = tycho_sv("tycho pass");
+  desc.colorAttachmentCount = 1;
+  desc.colorAttachments = &attachment;
+  cmd->pass = g_api.CommandEncoderBeginRenderPass(cmd->encoder, &desc);
+  if (!cmd->pass) {
+    tycho_set_error("wgpuCommandEncoderBeginRenderPass returned NULL");
+    g_api.TextureViewRelease(cmd->view);
+    cmd->view = NULL;
+    return 0;
+  }
+  return 1;
+}
+
+MOONBIT_FFI_EXPORT void tycho_wgpu_cmd_set_pipeline(uint64_t cmd_p, uint64_t pipe_p) {
+  TychoWgpuCmd *cmd = tycho_as_cmd(cmd_p);
+  TychoWgpuPipeline *pipe = tycho_as_pipeline(pipe_p);
+  if (!cmd || !pipe || !cmd->pass) return;
+  g_api.RenderPassEncoderSetPipeline(cmd->pass, pipe->handle);
+}
+
+MOONBIT_FFI_EXPORT void tycho_wgpu_cmd_draw(uint64_t cmd_p, int32_t vertices, int32_t instances) {
+  TychoWgpuCmd *cmd = tycho_as_cmd(cmd_p);
+  if (!cmd || !cmd->pass || vertices <= 0) return;
+  g_api.RenderPassEncoderDraw(cmd->pass, (uint32_t)vertices,
+                              (uint32_t)(instances > 0 ? instances : 1), 0, 0);
+}
+
+static void tycho_cmd_close_pass(TychoWgpuCmd *cmd) {
+  if (cmd->pass) {
+    g_api.RenderPassEncoderEnd(cmd->pass);
+    g_api.RenderPassEncoderRelease(cmd->pass);
+    cmd->pass = NULL;
+  }
+  if (cmd->view) {
+    g_api.TextureViewRelease(cmd->view);
+    cmd->view = NULL;
+  }
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_cmd_end_pass(uint64_t cmd_p) {
+  TychoWgpuCmd *cmd = tycho_as_cmd(cmd_p);
+  if (!cmd || !cmd->pass) return 0;
+  tycho_cmd_close_pass(cmd);
+  return 1;
+}
+
+MOONBIT_FFI_EXPORT void tycho_wgpu_cmd_destroy(uint64_t cmd_p) {
+  TychoWgpuCmd *cmd = tycho_as_cmd(cmd_p);
+  if (!cmd) return;
+  cmd->magic = 0;
+  tycho_cmd_close_pass(cmd);
+  if (cmd->encoder) g_api.CommandEncoderRelease(cmd->encoder);
+  free(cmd);
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_cmd_submit(uint64_t dev_p, uint64_t cmd_p) {
+  TychoWgpuDevice *st = tycho_as_device(dev_p);
+  TychoWgpuCmd *cmd = tycho_as_cmd(cmd_p);
+  WGPUCommandBuffer buffer;
+  if (!st || !cmd || !cmd->encoder) return 0;
+  tycho_cmd_close_pass(cmd);
+  buffer = g_api.CommandEncoderFinish(cmd->encoder, NULL);
+  if (!buffer) {
+    tycho_set_error("wgpuCommandEncoderFinish returned NULL");
+    return 0;
+  }
+  g_api.QueueSubmit(st->queue, 1, &buffer);
+  g_api.CommandBufferRelease(buffer);
+  g_api.CommandEncoderRelease(cmd->encoder);
+  cmd->encoder = NULL;
+  cmd->magic = 0;
+  free(cmd);
+  return 1;
+}
+
+// ---------------------------------------------------------------------------
+// Readback
+// ---------------------------------------------------------------------------
+
+static void tycho_on_map(WGPUMapAsyncStatus status, WGPUStringView message, void *u1, void *u2) {
+  TychoWgpuAsync *map = (TychoWgpuAsync *)u1;
+  char text[256];
+  (void)u2;
+  if (!map) return;
+  map->status = (int32_t)status;
+  if (status != WGPUMapAsyncStatus_Success) {
+    tycho_copy_message(text, sizeof text, message);
+    fprintf(stderr, "[tycho_webgpu] buffer map failed: %s\n", text);
+  }
+  map->done = 1;
+}
+
+// Copies the texture into a tightly packed RGBA8/RGBA8Srgb buffer, dropping the
+// 256-byte row pitch padding WebGPU mandates for texture-to-buffer copies (the
+// same alignment DX12 uses, so the unpad loop mirrors the DX12 shim).
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_texture_readback(uint64_t dev_p, uint64_t tex_p,
+                                                       uint8_t *dst, int32_t dst_len) {
+  TychoWgpuDevice *st = tycho_as_device(dev_p);
+  TychoWgpuTexture *tex = tycho_as_texture(tex_p);
+  WGPUBufferDescriptor buffer_desc;
+  WGPUBuffer staging;
+  WGPUCommandEncoder encoder;
+  WGPUCommandBuffer buffer;
+  WGPUTexelCopyTextureInfo src;
+  WGPUTexelCopyBufferInfo copy;
+  WGPUExtent3D extent;
+  WGPUBufferMapCallbackInfo map_ci;
+  TychoWgpuAsync map;
+  uint32_t row_bytes;
+  uint32_t row_pitch;
+  uint64_t size;
+  const uint8_t *mapped;
+  int32_t y;
+
+  if (!st || !tex || !dst) return 0;
+  if (tex->format != 0 && tex->format != 1 && tex->format != 2 && tex->format != 3) {
+    tycho_set_error("readback only handles 4-byte colour formats so far");
+    return 0;
+  }
+  row_bytes = (uint32_t)tex->width * 4u;
+  row_pitch = (row_bytes + 255u) & ~255u;
+  size = (uint64_t)row_pitch * (uint64_t)tex->height;
+  if (dst_len < (int32_t)(row_bytes * (uint32_t)tex->height)) {
+    tycho_set_error("readback destination is %d bytes, needs %u", dst_len,
+                    row_bytes * (uint32_t)tex->height);
+    return 0;
+  }
+
+  memset(&buffer_desc, 0, sizeof buffer_desc);
+  buffer_desc.label = tycho_sv("tycho readback");
+  buffer_desc.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst;
+  buffer_desc.size = size;
+  staging = g_api.DeviceCreateBuffer(st->device, &buffer_desc);
+  if (!staging) {
+    tycho_set_error("wgpuDeviceCreateBuffer returned NULL for the readback staging buffer");
+    return 0;
+  }
+  encoder = g_api.DeviceCreateCommandEncoder(st->device, NULL);
+  if (!encoder) {
+    g_api.BufferRelease(staging);
+    tycho_set_error("wgpuDeviceCreateCommandEncoder returned NULL");
+    return 0;
+  }
+
+  memset(&src, 0, sizeof src);
+  src.texture = tex->handle;
+  src.mipLevel = 0;
+  src.aspect = WGPUTextureAspect_All;
+  memset(&copy, 0, sizeof copy);
+  copy.buffer = staging;
+  copy.layout.offset = 0;
+  copy.layout.bytesPerRow = row_pitch;
+  copy.layout.rowsPerImage = (uint32_t)tex->height;
+  memset(&extent, 0, sizeof extent);
+  extent.width = (uint32_t)tex->width;
+  extent.height = (uint32_t)tex->height;
+  extent.depthOrArrayLayers = 1;
+  g_api.CommandEncoderCopyTextureToBuffer(encoder, &src, &copy, &extent);
+
+  buffer = g_api.CommandEncoderFinish(encoder, NULL);
+  g_api.CommandEncoderRelease(encoder);
+  if (!buffer) {
+    g_api.BufferRelease(staging);
+    tycho_set_error("wgpuCommandEncoderFinish returned NULL during readback");
+    return 0;
+  }
+  g_api.QueueSubmit(st->queue, 1, &buffer);
+  g_api.CommandBufferRelease(buffer);
+
+  memset(&map, 0, sizeof map);
+  map.status = (int32_t)WGPUMapAsyncStatus_Error;
+  memset(&map_ci, 0, sizeof map_ci);
+  map_ci.mode = WGPUCallbackMode_AllowProcessEvents;
+  map_ci.callback = tycho_on_map;
+  map_ci.userdata1 = &map;
+  (void)g_api.BufferMapAsync(staging, WGPUMapMode_Read, 0, (size_t)size, map_ci);
+  if (!tycho_pump_until(st->instance, &map.done) ||
+      map.status != (int32_t)WGPUMapAsyncStatus_Success) {
+    g_api.BufferRelease(staging);
+    tycho_set_error("mapping the readback buffer failed");
+    return 0;
+  }
+  mapped = (const uint8_t *)g_api.BufferGetMappedRange(staging, 0, (size_t)size);
+  if (!mapped) {
+    g_api.BufferUnmap(staging);
+    g_api.BufferRelease(staging);
+    tycho_set_error("wgpuBufferGetMappedRange returned NULL");
+    return 0;
+  }
+  for (y = 0; y < tex->height; y++) {
+    memcpy(dst + (size_t)y * row_bytes, mapped + (size_t)y * row_pitch, row_bytes);
+  }
+  g_api.BufferUnmap(staging);
+  g_api.BufferRelease(staging);
+  return 1;
+}

@@ -1,0 +1,5 @@
+import {
+  "laplaceliu/tycho_webgpu" @wgpu,
+}
+
+pkgtype(kind: "executable")

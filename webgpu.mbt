@@ -1,0 +1,533 @@
+// Pure-MoonBit WebGPU bindings (M0: device, WGSL pipeline, one render pass,
+// texture readback).
+//
+// The standard `webgpu.h` C ABI is loaded at run time by `wgpu_stub.c`, so this
+// module never links against wgpu-native or Dawn and keeps the "zero SDK build
+// dependency" invariant the rest of Tycho follows. `available()` is the gate:
+// hosts without the library report `false` and callers SKIP instead of failing.
+//
+// Everything here is synchronous. WebGPU is callback based (adapter, device,
+// buffer map); the stub pumps `wgpuInstanceProcessEvents` until the callback has
+// run, so the MoonBit side sees plain return values. That is the same shape the
+// RHI expects from `tycho_dx12`, and it avoids `wgpuInstanceWaitAny`, which
+// wgpu-native v29 leaves unimplemented.
+
+///|
+/// Errors reported by this binding layer. The RHI's `RhiError` maps these onto
+/// its own variants; the message carries the stub's last diagnostic verbatim.
+pub suberror WgpuError {
+  InitFailed(String)
+  DeviceFailed(String)
+  ShaderFailed(String)
+  PipelineFailed(String)
+  TextureFailed(String)
+  CommandFailed(String)
+  ReadbackFailed(String)
+  InvalidArgument(String)
+}
+
+///|
+pub impl Show for WgpuError with output(self, logger) {
+  match self {
+    InitFailed(msg) => logger.write_string("InitFailed(\{msg})")
+    DeviceFailed(msg) => logger.write_string("DeviceFailed(\{msg})")
+    ShaderFailed(msg) => logger.write_string("ShaderFailed(\{msg})")
+    PipelineFailed(msg) => logger.write_string("PipelineFailed(\{msg})")
+    TextureFailed(msg) => logger.write_string("TextureFailed(\{msg})")
+    CommandFailed(msg) => logger.write_string("CommandFailed(\{msg})")
+    ReadbackFailed(msg) => logger.write_string("ReadbackFailed(\{msg})")
+    InvalidArgument(msg) => logger.write_string("InvalidArgument(\{msg})")
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Native shim
+// ---------------------------------------------------------------------------
+
+extern "c" fn init_ffi() -> Int32 = "tycho_wgpu_init"
+
+extern "c" fn last_error_bytes_ffi() -> Bytes = "tycho_wgpu_last_error_bytes"
+
+#borrow(app_name)
+extern "c" fn device_create_ffi(
+  app_name : Bytes,
+  len : Int,
+  validation : Int,
+) -> UInt64 = "tycho_wgpu_device_create"
+
+extern "c" fn device_destroy_ffi(device : UInt64) = "tycho_wgpu_device_destroy"
+
+extern "c" fn device_wait_idle_ffi(device : UInt64) -> Int32 = "tycho_wgpu_device_wait_idle"
+
+extern "c" fn device_validation_errors_ffi(
+  device : UInt64,
+) -> Int32 = "tycho_wgpu_device_validation_errors"
+
+extern "c" fn device_lost_ffi(device : UInt64) -> Int32 = "tycho_wgpu_device_lost"
+
+extern "c" fn device_backend_type_ffi(device : UInt64) -> Int32 = "tycho_wgpu_device_backend_type"
+
+extern "c" fn device_max_texture_dimension_2d_ffi(
+  device : UInt64,
+) -> Int32 = "tycho_wgpu_device_max_texture_dimension_2d"
+
+extern "c" fn device_min_uniform_offset_alignment_ffi(
+  device : UInt64,
+) -> Int32 = "tycho_wgpu_device_min_uniform_offset_alignment"
+
+extern "c" fn device_adapter_name_ffi(device : UInt64) -> Bytes = "tycho_wgpu_device_adapter_name"
+
+#borrow(code)
+extern "c" fn shader_create_ffi(
+  device : UInt64,
+  code : Bytes,
+  len : Int,
+) -> UInt64 = "tycho_wgpu_shader_create"
+
+extern "c" fn shader_destroy_ffi(shader : UInt64) = "tycho_wgpu_shader_destroy"
+
+#borrow(vs_entry, fs_entry)
+extern "c" fn render_pipeline_create_ffi(
+  device : UInt64,
+  vs : UInt64,
+  fs : UInt64,
+  vs_entry : Bytes,
+  vs_len : Int,
+  fs_entry : Bytes,
+  fs_len : Int,
+  format_code : Int,
+  topology_code : Int,
+) -> UInt64 = "tycho_wgpu_render_pipeline_create"
+
+extern "c" fn pipeline_destroy_ffi(pipeline : UInt64) = "tycho_wgpu_pipeline_destroy"
+
+extern "c" fn texture_create_ffi(
+  device : UInt64,
+  width : Int,
+  height : Int,
+  format_code : Int,
+  usage_bits : Int,
+) -> UInt64 = "tycho_wgpu_texture_create"
+
+extern "c" fn texture_destroy_ffi(texture : UInt64) = "tycho_wgpu_texture_destroy"
+
+extern "c" fn texture_width_ffi(texture : UInt64) -> Int32 = "tycho_wgpu_texture_width"
+
+extern "c" fn texture_height_ffi(texture : UInt64) -> Int32 = "tycho_wgpu_texture_height"
+
+#borrow(dst)
+extern "c" fn texture_readback_ffi(
+  device : UInt64,
+  texture : UInt64,
+  dst : Bytes,
+  dst_len : Int,
+) -> Int32 = "tycho_wgpu_texture_readback"
+
+extern "c" fn cmd_create_ffi(device : UInt64) -> UInt64 = "tycho_wgpu_cmd_create"
+
+extern "c" fn cmd_begin_pass_ffi(
+  cmd : UInt64,
+  texture : UInt64,
+  r : Double,
+  g : Double,
+  b : Double,
+  a : Double,
+) -> Int32 = "tycho_wgpu_cmd_begin_pass"
+
+extern "c" fn cmd_set_pipeline_ffi(cmd : UInt64, pipeline : UInt64) = "tycho_wgpu_cmd_set_pipeline"
+
+extern "c" fn cmd_draw_ffi(cmd : UInt64, vertices : Int, instances : Int) = "tycho_wgpu_cmd_draw"
+
+extern "c" fn cmd_end_pass_ffi(cmd : UInt64) -> Int32 = "tycho_wgpu_cmd_end_pass"
+
+extern "c" fn cmd_submit_ffi(device : UInt64, cmd : UInt64) -> Int32 = "tycho_wgpu_cmd_submit"
+
+extern "c" fn cmd_destroy_ffi(cmd : UInt64) = "tycho_wgpu_cmd_destroy"
+
+// ---------------------------------------------------------------------------
+// Backend-neutral descriptors
+// ---------------------------------------------------------------------------
+
+///|
+/// `TextureFormat` ordinals. The numbers are the encoding `wgpu_stub.c` maps to
+/// `WGPUTextureFormat`; the RHI and the DX12 shim use the same table.
+pub(all) enum TextureFormat {
+  RGBA8
+  BGRA8
+  RGBA8Srgb
+  BGRA8Srgb
+  RGBA16F
+  RG16F
+  R8
+  RGBA32F
+  Depth32F
+  Depth24Stencil8
+}
+
+///|
+pub fn TextureFormat::code(self : TextureFormat) -> Int {
+  match self {
+    RGBA8 => 0
+    BGRA8 => 1
+    RGBA8Srgb => 2
+    BGRA8Srgb => 3
+    RGBA16F => 4
+    RG16F => 5
+    R8 => 6
+    RGBA32F => 7
+    Depth32F => 8
+    Depth24Stencil8 => 9
+  }
+}
+
+///|
+pub(all) enum Topology {
+  TriangleList
+  TriangleStrip
+  LineList
+  LineStrip
+  PointList
+}
+
+///|
+pub fn Topology::code(self : Topology) -> Int {
+  match self {
+    TriangleList => 0
+    TriangleStrip => 1
+    LineList => 2
+    LineStrip => 3
+    PointList => 4
+  }
+}
+
+///|
+/// Composable texture usage flags, mirroring the RHI's `TextureUsage`. The bit
+/// values are the contract with `tycho_texture_usage` in the stub.
+pub(all) struct TextureUsage {
+  priv bits : Int
+}
+
+///|
+pub fn TextureUsage::render_attachment() -> TextureUsage {
+  { bits: 1 }
+}
+
+///|
+pub fn TextureUsage::copy_src() -> TextureUsage {
+  { bits: 2 }
+}
+
+///|
+pub fn TextureUsage::copy_dst() -> TextureUsage {
+  { bits: 4 }
+}
+
+///|
+pub fn TextureUsage::sampled() -> TextureUsage {
+  { bits: 8 }
+}
+
+///|
+pub fn TextureUsage::storage() -> TextureUsage {
+  { bits: 16 }
+}
+
+///|
+pub fn TextureUsage::combine(self : TextureUsage, other : TextureUsage) -> TextureUsage {
+  { bits: self.bits | other.bits }
+}
+
+///|
+pub fn TextureUsage::bits(self : TextureUsage) -> Int {
+  self.bits
+}
+
+// ---------------------------------------------------------------------------
+// Availability
+// ---------------------------------------------------------------------------
+
+///|
+/// Whether a WebGPU implementation (`libwgpu_native` / Dawn) can be loaded on
+/// this host. Loading happens once and is cached; the message is in
+/// `last_error()` when this returns `false`.
+pub fn available() -> Bool {
+  init_ffi() != 0
+}
+
+///|
+/// The last diagnostic from the stub: the missing library, the missing symbol,
+/// or the validation message that made the last call fail.
+pub fn last_error() -> String {
+  @utf8.decode_lossy(last_error_bytes_ffi()[:])
+}
+
+// ---------------------------------------------------------------------------
+// Device
+// ---------------------------------------------------------------------------
+
+///|
+pub struct Device {
+  priv handle : UInt64
+}
+
+///|
+pub fn Device::create(
+  app_name : String,
+  validation? : Bool = false,
+) -> Device raise WgpuError {
+  if !available() {
+    raise WgpuError::InitFailed(last_error())
+  }
+  let name = @utf8.encode(app_name)
+  let handle = device_create_ffi(name, name.length(), if validation { 1 } else { 0 })
+  if handle == (0 : UInt64) {
+    raise WgpuError::DeviceFailed(last_error())
+  }
+  { handle, }
+}
+
+///|
+/// The adapter's device string, e.g. `AMD Radeon ...` or a llvmpipe fallback.
+pub fn Device::adapter_name(self : Device) -> String {
+  @utf8.decode_lossy(device_adapter_name_ffi(self.handle)[:])
+}
+
+///|
+/// `WGPUBackendType` of the adapter (1 = Vulkan, 2 = Metal, 3 = D3D12, ...).
+pub fn Device::backend_type(self : Device) -> Int {
+  device_backend_type_ffi(self.handle).to_int()
+}
+
+///|
+pub fn Device::max_texture_dimension_2d(self : Device) -> Int {
+  device_max_texture_dimension_2d_ffi(self.handle).to_int()
+}
+
+///|
+/// `minUniformBufferOffsetAlignment`; a push-constant ring walks the buffer in
+/// multiples of this value.
+pub fn Device::min_uniform_buffer_offset_alignment(self : Device) -> Int {
+  device_min_uniform_offset_alignment_ffi(self.handle).to_int()
+}
+
+///|
+/// Validation / uncaptured errors observed since the device was created. The
+/// RHI's zero-error gate reads this.
+pub fn Device::validation_errors(self : Device) -> Int {
+  device_validation_errors_ffi(self.handle).to_int()
+}
+
+///|
+pub fn Device::is_lost(self : Device) -> Bool {
+  device_lost_ffi(self.handle) != 0
+}
+
+///|
+pub fn Device::wait_idle(self : Device) -> Bool {
+  device_wait_idle_ffi(self.handle) != 0
+}
+
+///|
+pub fn Device::destroy(self : Device) -> Unit {
+  device_destroy_ffi(self.handle)
+}
+
+// ---------------------------------------------------------------------------
+// Shaders and pipelines
+// ---------------------------------------------------------------------------
+
+///|
+pub struct Shader {
+  priv handle : UInt64
+}
+
+///|
+/// Compiles WGSL source into a shader module. Validation errors surface through
+/// `Device::validation_errors()`; a module that fails to compile is reported by
+/// the pipeline creation instead.
+pub fn Device::create_shader(self : Device, wgsl : String) -> Shader raise WgpuError {
+  let code = @utf8.encode(wgsl)
+  let handle = shader_create_ffi(self.handle, code, code.length())
+  if handle == (0 : UInt64) {
+    raise WgpuError::ShaderFailed(last_error())
+  }
+  { handle, }
+}
+
+///|
+pub fn Shader::destroy(self : Shader) -> Unit {
+  shader_destroy_ffi(self.handle)
+}
+
+///|
+pub struct Pipeline {
+  priv handle : UInt64
+}
+
+///|
+/// A graphics pipeline with one colour target and no vertex buffers (the M0
+/// shape; vertex layouts, depth and blending arrive with the RHI integration).
+/// The bind group layout is WebGPU's automatic layout, derived from the WGSL
+/// `@group`/`@binding` declarations.
+pub fn Device::create_render_pipeline(
+  self : Device,
+  vs : Shader,
+  fs : Shader,
+  vs_entry? : String = "vs_main",
+  fs_entry? : String = "fs_main",
+  format? : TextureFormat = TextureFormat::RGBA8,
+  topology? : Topology = Topology::TriangleList,
+) -> Pipeline raise WgpuError {
+  let vs_name = @utf8.encode(vs_entry)
+  let fs_name = @utf8.encode(fs_entry)
+  let handle = render_pipeline_create_ffi(
+    self.handle,
+    vs.handle,
+    fs.handle,
+    vs_name,
+    vs_name.length(),
+    fs_name,
+    fs_name.length(),
+    format.code(),
+    topology.code(),
+  )
+  if handle == (0 : UInt64) {
+    raise WgpuError::PipelineFailed(last_error())
+  }
+  { handle, }
+}
+
+///|
+pub fn Pipeline::destroy(self : Pipeline) -> Unit {
+  pipeline_destroy_ffi(self.handle)
+}
+
+// ---------------------------------------------------------------------------
+// Textures
+// ---------------------------------------------------------------------------
+
+///|
+pub struct Texture {
+  priv handle : UInt64
+}
+
+///|
+pub fn Device::create_texture(
+  self : Device,
+  width : Int,
+  height : Int,
+  format? : TextureFormat = TextureFormat::RGBA8,
+  usage? : TextureUsage = TextureUsage::render_attachment()
+  .combine(TextureUsage::copy_src())
+  .combine(TextureUsage::sampled()),
+) -> Texture raise WgpuError {
+  if width <= 0 || height <= 0 {
+    raise WgpuError::InvalidArgument(
+      "texture size must be positive, got \{width}x\{height}",
+    )
+  }
+  let handle = texture_create_ffi(self.handle, width, height, format.code(), usage.bits())
+  if handle == (0 : UInt64) {
+    raise WgpuError::TextureFailed(last_error())
+  }
+  { handle, }
+}
+
+///|
+pub fn Texture::width(self : Texture) -> Int {
+  texture_width_ffi(self.handle).to_int()
+}
+
+///|
+pub fn Texture::height(self : Texture) -> Int {
+  texture_height_ffi(self.handle).to_int()
+}
+
+///|
+/// Copies the texture to a readback buffer and returns tightly packed RGBA8
+/// pixels (`width * height * 4` bytes); the 256-byte row pitch is dropped by the
+/// stub. Only 4-byte colour formats are supported so far.
+pub fn Texture::readback(self : Texture, device : Device) -> Bytes raise WgpuError {
+  let total = self.width() * self.height() * 4
+  let out = Bytes::makei(total, fn(_i) { (0 : Byte) })
+  if texture_readback_ffi(device.handle, self.handle, out, total) == 0 {
+    raise WgpuError::ReadbackFailed(last_error())
+  }
+  out
+}
+
+///|
+pub fn Texture::destroy(self : Texture) -> Unit {
+  texture_destroy_ffi(self.handle)
+}
+
+// ---------------------------------------------------------------------------
+// Command recording
+// ---------------------------------------------------------------------------
+
+///|
+/// One encoder plus (at most) one open render pass. Recording is synchronous:
+/// `Device::submit` finishes the encoder, submits it and frees the handle.
+pub struct CommandList {
+  priv handle : UInt64
+}
+
+///|
+pub fn Device::create_command_list(self : Device) -> CommandList raise WgpuError {
+  let handle = cmd_create_ffi(self.handle)
+  if handle == (0 : UInt64) {
+    raise WgpuError::CommandFailed(last_error())
+  }
+  { handle, }
+}
+
+///|
+/// Begins a render pass that clears `target` to `(r, g, b, a)` and stores it.
+pub fn CommandList::begin_pass(
+  self : CommandList,
+  target : Texture,
+  r? : Double = 0.0,
+  g? : Double = 0.0,
+  b? : Double = 0.0,
+  a? : Double = 1.0,
+) -> Unit raise WgpuError {
+  if cmd_begin_pass_ffi(self.handle, target.handle, r, g, b, a) == 0 {
+    raise WgpuError::CommandFailed(last_error())
+  }
+}
+
+///|
+pub fn CommandList::set_pipeline(self : CommandList, pipeline : Pipeline) -> Unit {
+  cmd_set_pipeline_ffi(self.handle, pipeline.handle)
+}
+
+///|
+pub fn CommandList::draw(
+  self : CommandList,
+  vertices : Int,
+  instances? : Int = 1,
+) -> Unit {
+  cmd_draw_ffi(self.handle, vertices, instances)
+}
+
+///|
+pub fn CommandList::end_pass(self : CommandList) -> Unit raise WgpuError {
+  if cmd_end_pass_ffi(self.handle) == 0 {
+    raise WgpuError::CommandFailed(last_error())
+  }
+}
+
+///|
+/// Finishes and submits the recording, then frees it. The command list must not
+/// be used afterwards.
+pub fn Device::submit(self : Device, cmd : CommandList) -> Unit raise WgpuError {
+  if cmd_submit_ffi(self.handle, cmd.handle) == 0 {
+    raise WgpuError::CommandFailed(last_error())
+  }
+}
+
+///|
+/// Drops a recording that was never submitted.
+pub fn CommandList::destroy(self : CommandList) -> Unit {
+  cmd_destroy_ffi(self.handle)
+}
