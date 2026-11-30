@@ -111,6 +111,11 @@ typedef struct TychoWgpuApi {
   WGPUProcRenderPassEncoderSetVertexBuffer RenderPassEncoderSetVertexBuffer;
   WGPUProcRenderPassEncoderSetIndexBuffer RenderPassEncoderSetIndexBuffer;
   WGPUProcRenderPassEncoderDrawIndexed RenderPassEncoderDrawIndexed;
+  WGPUProcRenderPassEncoderSetBindGroup RenderPassEncoderSetBindGroup;
+  WGPUProcRenderPipelineGetBindGroupLayout RenderPipelineGetBindGroupLayout;
+  WGPUProcDeviceCreateBindGroup DeviceCreateBindGroup;
+  WGPUProcBindGroupLayoutRelease BindGroupLayoutRelease;
+  WGPUProcBindGroupRelease BindGroupRelease;
   WGPUProcRenderPassEncoderRelease RenderPassEncoderRelease;
 } TychoWgpuApi;
 
@@ -201,6 +206,11 @@ static int32_t tycho_resolve(void) {
   TYCHO_REQUIRE(RenderPassEncoderSetVertexBuffer, "wgpuRenderPassEncoderSetVertexBuffer");
   TYCHO_REQUIRE(RenderPassEncoderSetIndexBuffer, "wgpuRenderPassEncoderSetIndexBuffer");
   TYCHO_REQUIRE(RenderPassEncoderDrawIndexed, "wgpuRenderPassEncoderDrawIndexed");
+  TYCHO_REQUIRE(RenderPassEncoderSetBindGroup, "wgpuRenderPassEncoderSetBindGroup");
+  TYCHO_REQUIRE(RenderPipelineGetBindGroupLayout, "wgpuRenderPipelineGetBindGroupLayout");
+  TYCHO_REQUIRE(DeviceCreateBindGroup, "wgpuDeviceCreateBindGroup");
+  TYCHO_REQUIRE(BindGroupLayoutRelease, "wgpuBindGroupLayoutRelease");
+  TYCHO_REQUIRE(BindGroupRelease, "wgpuBindGroupRelease");
   TYCHO_REQUIRE(RenderPassEncoderRelease, "wgpuRenderPassEncoderRelease");
   // Optional: only used to report a friendlier device name / limits.
   g_api.AdapterGetInfo = (WGPUProcAdapterGetInfo)tycho_sym("wgpuAdapterGetInfo");
@@ -708,6 +718,9 @@ typedef struct TychoWgpuPipeline {
   uint32_t magic;
   TychoWgpuDevice *device;
   WGPURenderPipeline handle;
+  /// Auto bind group layout for group 0 (`layout = NULL` at creation), used to
+  /// build bind groups without declaring the layout by hand.
+  WGPUBindGroupLayout layout0;
   int32_t format;
   int32_t topology;
 } TychoWgpuPipeline;
@@ -908,6 +921,7 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_render_pipeline_create(
   }
   pipe->magic = TYCHO_WGPU_PIPE_MAGIC;
   pipe->device = st;
+  pipe->layout0 = g_api.RenderPipelineGetBindGroupLayout(pipe->handle, 0);
   pipe->format = format_code;
   pipe->topology = topology_code;
   return (uint64_t)(uintptr_t)pipe;
@@ -917,6 +931,7 @@ MOONBIT_FFI_EXPORT void tycho_wgpu_pipeline_destroy(uint64_t p) {
   TychoWgpuPipeline *s = tycho_as_pipeline(p);
   if (!s) return;
   s->magic = 0;
+  if (s->layout0) g_api.BindGroupLayoutRelease(s->layout0);
   g_api.RenderPipelineRelease(s->handle);
   free(s);
 }
@@ -1352,6 +1367,110 @@ MOONBIT_FFI_EXPORT void tycho_wgpu_cmd_draw_indexed(uint64_t cmd_p, int32_t inde
                                      (uint32_t)(instances > 0 ? instances : 1),
                                      (uint32_t)(first_index > 0 ? first_index : 0), base_vertex,
                                      (uint32_t)(first_instance > 0 ? first_instance : 0));
+}
+
+// ---------------------------------------------------------------------------
+// Bind groups
+// ---------------------------------------------------------------------------
+
+#define TYCHO_WGPU_BINDGROUP_MAGIC 0x42475250u  // "BGRP"
+#define TYCHO_WGPU_BINDGROUP_MAX_ENTRIES 16
+
+typedef struct TychoWgpuBindGroup {
+  uint32_t magic;
+  TychoWgpuDevice *device;
+  TychoWgpuPipeline *pipeline;
+  WGPUBindGroupEntry entries[TYCHO_WGPU_BINDGROUP_MAX_ENTRIES];
+  size_t entry_count;
+} TychoWgpuBindGroup;
+
+static TychoWgpuBindGroup *tycho_as_bind_group(uint64_t p) {
+  TychoWgpuBindGroup *bg = (TychoWgpuBindGroup *)(uintptr_t)p;
+  return (bg && bg->magic == TYCHO_WGPU_BINDGROUP_MAGIC) ? bg : NULL;
+}
+
+// A bind group is accumulated entry by entry because MoonBit cannot lay out the
+// C structs; the pipeline's auto layout is what the entries are validated
+// against at `end`.
+MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_bind_group_begin(uint64_t pipeline_p, int32_t group_index) {
+  TychoWgpuPipeline *pipe = tycho_as_pipeline(pipeline_p);
+  TychoWgpuBindGroup *bg;
+
+  if (!pipe || !pipe->layout0) {
+    tycho_set_error("bind_group_begin needs a pipeline with an auto layout");
+    return 0;
+  }
+  if (group_index != 0) {
+    tycho_set_error("only bind group 0 is wired on the WebGPU backend so far");
+    return 0;
+  }
+  bg = (TychoWgpuBindGroup *)calloc(1, sizeof *bg);
+  if (!bg) return 0;
+  bg->magic = TYCHO_WGPU_BINDGROUP_MAGIC;
+  bg->device = pipe->device;
+  bg->pipeline = pipe;
+  return (uint64_t)(uintptr_t)bg;
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_bind_group_uniform(uint64_t bg_p, int32_t binding,
+                                                        uint64_t buffer_p, int32_t offset,
+                                                        int32_t size) {
+  TychoWgpuBindGroup *bg = tycho_as_bind_group(bg_p);
+  TychoWgpuBuffer *buffer = tycho_as_buffer(buffer_p);
+  WGPUBindGroupEntry *entry;
+
+  if (!bg || !buffer || binding < 0) return 0;
+  if (bg->entry_count >= TYCHO_WGPU_BINDGROUP_MAX_ENTRIES) {
+    tycho_set_error("a bind group holds at most %d entries", TYCHO_WGPU_BINDGROUP_MAX_ENTRIES);
+    return 0;
+  }
+  entry = &bg->entries[bg->entry_count++];
+  entry->binding = (uint32_t)binding;
+  entry->buffer = buffer->handle;
+  entry->offset = (uint64_t)(offset > 0 ? offset : 0);
+  entry->size = size > 0 ? (uint64_t)size : WGPU_WHOLE_SIZE;
+  return 1;
+}
+
+MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_bind_group_end(uint64_t bg_p) {
+  TychoWgpuBindGroup *bg = tycho_as_bind_group(bg_p);
+  WGPUBindGroupDescriptor desc;
+  WGPUBindGroup group;
+
+  if (!bg) return 0;
+  memset(&desc, 0, sizeof desc);
+  desc.label = tycho_sv("tycho bind group");
+  desc.layout = bg->pipeline->layout0;
+  desc.entryCount = bg->entry_count;
+  desc.entries = bg->entries;
+  group = g_api.DeviceCreateBindGroup(bg->device->device, &desc);
+  bg->magic = 0;
+  free(bg);
+  if (!group) {
+    tycho_set_error(
+      "wgpuDeviceCreateBindGroup returned NULL (check the bindings against the WGSL)");
+    return 0;
+  }
+  return (uint64_t)(uintptr_t)group;
+}
+
+MOONBIT_FFI_EXPORT void tycho_wgpu_bind_group_cancel(uint64_t bg_p) {
+  TychoWgpuBindGroup *bg = tycho_as_bind_group(bg_p);
+  if (!bg) return;
+  bg->magic = 0;
+  free(bg);
+}
+
+MOONBIT_FFI_EXPORT void tycho_wgpu_bind_group_destroy(uint64_t group) {
+  if (group) g_api.BindGroupRelease((WGPUBindGroup)(uintptr_t)group);
+}
+
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_cmd_set_bind_group(uint64_t cmd_p, int32_t index,
+                                                        uint64_t group) {
+  TychoWgpuCmd *cmd = tycho_as_cmd(cmd_p);
+  if (!cmd || !cmd->pass || index != 0) return 0;
+  g_api.RenderPassEncoderSetBindGroup(cmd->pass, 0, (WGPUBindGroup)(uintptr_t)group, 0, NULL);
+  return 1;
 }
 
 // ---------------------------------------------------------------------------

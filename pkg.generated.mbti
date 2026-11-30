@@ -23,6 +23,11 @@ pub suberror WgpuError {
 pub impl Show for WgpuError
 
 // Types and methods
+pub struct BindGroup {
+  // private fields
+}
+pub fn BindGroup::destroy(Self) -> Unit
+
 pub struct Buffer {
   // private fields
 }
@@ -53,6 +58,7 @@ pub fn CommandList::destroy(Self) -> Unit
 pub fn CommandList::draw(Self, Int32, instances? : Int32) -> Unit
 pub fn CommandList::draw_indexed(Self, Int32, instances? : Int32, first_index? : Int32, base_vertex? : Int32, first_instance? : Int32) -> Unit
 pub fn CommandList::end_pass(Self) -> Unit raise WgpuError
+pub fn CommandList::set_bind_group(Self, Int32, BindGroup) -> Unit raise WgpuError
 pub fn CommandList::set_index(Self, Buffer, IndexFormat, offset? : Int32, size? : Int32) -> Unit raise WgpuError
 pub fn CommandList::set_pipeline(Self, Pipeline) -> Unit
 pub fn CommandList::set_vertex(Self, Int32, Buffer, offset? : Int32) -> Unit raise WgpuError
@@ -92,6 +98,7 @@ pub fn LoadOp::code(Self) -> Int32
 pub struct Pipeline {
   // private fields
 }
+pub fn Pipeline::create_bind_group(Self, Array[UniformBinding]) -> BindGroup raise WgpuError
 pub fn Pipeline::destroy(Self) -> Unit
 
 pub(all) enum Platform {
@@ -172,6 +179,14 @@ pub(all) enum Topology {
   PointList
 }
 pub fn Topology::code(Self) -> Int32
+
+pub(all) struct UniformBinding {
+  binding : Int32
+  buffer : Buffer
+  offset : Int32
+  size : Int32
+}
+pub fn UniformBinding::new(Int32, Buffer, offset? : Int32, size? : Int32) -> Self
 
 pub(all) struct VertexAttribute {
   location : Int32

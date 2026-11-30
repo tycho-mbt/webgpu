@@ -804,6 +804,97 @@ pub fn Buffer::destroy(self : Buffer) -> Unit {
 }
 
 // ---------------------------------------------------------------------------
+// Bind groups
+// ---------------------------------------------------------------------------
+
+extern "c" fn bind_group_begin_ffi(
+  pipeline : UInt64,
+  group_index : Int,
+) -> UInt64 = "tycho_wgpu_bind_group_begin"
+
+extern "c" fn bind_group_uniform_ffi(
+  group : UInt64,
+  binding : Int,
+  buffer : UInt64,
+  offset : Int,
+  size : Int,
+) -> Int32 = "tycho_wgpu_bind_group_uniform"
+
+extern "c" fn bind_group_end_ffi(group : UInt64) -> UInt64 = "tycho_wgpu_bind_group_end"
+
+extern "c" fn bind_group_cancel_ffi(group : UInt64) = "tycho_wgpu_bind_group_cancel"
+
+extern "c" fn bind_group_destroy_ffi(group : UInt64) = "tycho_wgpu_bind_group_destroy"
+
+extern "c" fn cmd_set_bind_group_ffi(
+  cmd : UInt64,
+  index : Int,
+  group : UInt64,
+) -> Int32 = "tycho_wgpu_cmd_set_bind_group"
+
+///|
+/// One uniform buffer bound to a WGSL `@binding`. A `size` of 0 binds the rest
+/// of the buffer, which is what the RHI's `size = -1` means.
+pub(all) struct UniformBinding {
+  binding : Int
+  buffer : Buffer
+  offset : Int
+  size : Int
+}
+
+///|
+pub fn UniformBinding::new(
+  binding : Int,
+  buffer : Buffer,
+  offset? : Int = 0,
+  size? : Int = 0,
+) -> UniformBinding {
+  { binding, buffer, offset, size }
+}
+
+///|
+/// An immutable bind group. It is created through `Pipeline::create_bind_group`
+/// so it is validated against the pipeline's automatic layout: WebGPU rejects a
+/// group whose entries do not match the shader's `@group(0)` declarations.
+pub struct BindGroup {
+  priv handle : UInt64
+}
+
+///|
+pub fn Pipeline::create_bind_group(
+  self : Pipeline,
+  uniforms : Array[UniformBinding],
+) -> BindGroup raise WgpuError {
+  let builder = bind_group_begin_ffi(self.handle, 0)
+  if builder == (0 : UInt64) {
+    raise WgpuError::PipelineFailed(last_error())
+  }
+  for entry in uniforms {
+    let ok = bind_group_uniform_ffi(
+      builder,
+      entry.binding,
+      entry.buffer.handle,
+      entry.offset,
+      entry.size,
+    )
+    if ok == 0 {
+      bind_group_cancel_ffi(builder)
+      raise WgpuError::InvalidArgument(last_error())
+    }
+  }
+  let handle = bind_group_end_ffi(builder)
+  if handle == (0 : UInt64) {
+    raise WgpuError::PipelineFailed(last_error())
+  }
+  { handle, }
+}
+
+///|
+pub fn BindGroup::destroy(self : BindGroup) -> Unit {
+  bind_group_destroy_ffi(self.handle)
+}
+
+// ---------------------------------------------------------------------------
 // Command recording
 // ---------------------------------------------------------------------------
 
@@ -867,6 +958,18 @@ pub fn CommandList::draw(
   instances? : Int = 1,
 ) -> Unit {
   cmd_draw_ffi(self.handle, vertices, instances)
+}
+
+///|
+/// Binds a bind group for the draw calls that follow.
+pub fn CommandList::set_bind_group(
+  self : CommandList,
+  index : Int,
+  group : BindGroup,
+) -> Unit raise WgpuError {
+  if cmd_set_bind_group_ffi(self.handle, index, group.handle) == 0 {
+    raise WgpuError::CommandFailed(last_error())
+  }
 }
 
 ///|
