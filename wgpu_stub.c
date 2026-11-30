@@ -906,8 +906,9 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_cmd_create(uint64_t dev_p) {
   return (uint64_t)(uintptr_t)cmd;
 }
 
-MOONBIT_FFI_EXPORT int32_t tycho_wgpu_cmd_begin_pass(uint64_t cmd_p, uint64_t tex_p, double r,
-                                                     double g, double b, double a) {
+MOONBIT_FFI_EXPORT int32_t tycho_wgpu_cmd_begin_pass(uint64_t cmd_p, uint64_t tex_p,
+                                                     int32_t load_op, double r, double g, double b,
+                                                     double a) {
   TychoWgpuCmd *cmd = tycho_as_cmd(cmd_p);
   TychoWgpuTexture *tex = tycho_as_texture(tex_p);
   WGPURenderPassColorAttachment attachment;
@@ -922,7 +923,8 @@ MOONBIT_FFI_EXPORT int32_t tycho_wgpu_cmd_begin_pass(uint64_t cmd_p, uint64_t te
   attachment.view = cmd->view;
   attachment.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
   attachment.resolveTarget = NULL;
-  attachment.loadOp = WGPULoadOp_Clear;
+  // 1 = load the existing contents, anything else clears.
+  attachment.loadOp = load_op == 1 ? WGPULoadOp_Load : WGPULoadOp_Clear;
   attachment.storeOp = WGPUStoreOp_Store;
   attachment.clearValue.r = r;
   attachment.clearValue.g = g;

@@ -135,6 +135,7 @@ extern "c" fn cmd_create_ffi(device : UInt64) -> UInt64 = "tycho_wgpu_cmd_create
 extern "c" fn cmd_begin_pass_ffi(
   cmd : UInt64,
   texture : UInt64,
+  load_op : Int,
   r : Double,
   g : Double,
   b : Double,
@@ -212,6 +213,11 @@ pub fn Topology::code(self : Topology) -> Int {
 /// values are the contract with `tycho_texture_usage` in the stub.
 pub(all) struct TextureUsage {
   priv bits : Int
+}
+
+///|
+pub fn TextureUsage::none() -> TextureUsage {
+  { bits: 0 }
 }
 
 ///|
@@ -523,16 +529,33 @@ pub fn Device::create_command_list(self : Device) -> CommandList raise WgpuError
 }
 
 ///|
-/// Begins a render pass that clears `target` to `(r, g, b, a)` and stores it.
+/// What a render pass does with the colour attachment at its start.
+pub(all) enum LoadOp {
+  Clear
+  Load
+}
+
+///|
+pub fn LoadOp::code(self : LoadOp) -> Int {
+  match self {
+    Clear => 0
+    Load => 1
+  }
+}
+
+///|
+/// Begins a render pass on `target`; `Clear` fills it with `(r, g, b, a)`, `Load`
+/// keeps the previous contents. The attachment is always stored at the end.
 pub fn CommandList::begin_pass(
   self : CommandList,
   target : Texture,
+  load_op? : LoadOp = LoadOp::Clear,
   r? : Double = 0.0,
   g? : Double = 0.0,
   b? : Double = 0.0,
   a? : Double = 1.0,
 ) -> Unit raise WgpuError {
-  if cmd_begin_pass_ffi(self.handle, target.handle, r, g, b, a) == 0 {
+  if cmd_begin_pass_ffi(self.handle, target.handle, load_op.code(), r, g, b, a) == 0 {
     raise WgpuError::CommandFailed(last_error())
   }
 }
