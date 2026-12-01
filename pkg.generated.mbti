@@ -1,263 +1,99 @@
 // Generated using `moon info`, DON'T EDIT IT
 package "laplaceliu/tycho_webgpu"
 
+import {
+  "laplaceliu/tycho_webgpu/native",
+  "laplaceliu/tycho_webgpu/types",
+}
+
 // Values
 pub fn available() -> Bool
 
+pub fn is_spirv_words(FixedArray[UInt32]) -> Bool
+
 pub fn last_error() -> String
+
+pub fn wgsl_from_words(FixedArray[UInt32]) -> String
 
 pub fn wgsl_words(String) -> FixedArray[UInt32]
 
 // Errors
-pub suberror WgpuError {
-  InitFailed(String)
-  DeviceFailed(String)
-  ShaderFailed(String)
-  PipelineFailed(String)
-  TextureFailed(String)
-  BufferFailed(String)
-  CommandFailed(String)
-  ReadbackFailed(String)
-  InvalidArgument(String)
-}
-pub impl Show for WgpuError
 
 // Types and methods
-pub(all) enum AddressMode {
-  Repeat
-  ClampToEdge
-}
-pub fn AddressMode::code(Self) -> Int32
-
-pub(all) enum BindEntry {
-  Uniform(Int32, Buffer, Int32, Int32)
-  Texture(Int32, Texture)
-  Sampler(Int32, Sampler)
-}
-pub fn BindEntry::sampler(Int32, Sampler) -> Self
-pub fn BindEntry::texture(Int32, Texture) -> Self
-pub fn BindEntry::uniform(Int32, Buffer, offset? : Int32, size? : Int32) -> Self
-
-pub struct BindGroup {
-  // private fields
-}
-pub fn BindGroup::destroy(Self) -> Unit
-
-pub struct Buffer {
-  // private fields
-}
-pub fn Buffer::destroy(Self) -> Unit
-pub fn Buffer::size(Self) -> Int32
-pub fn Buffer::write(Self, Bytes, offset? : Int32) -> Unit raise WgpuError
-pub fn Buffer::write_floats(Self, FixedArray[Float], offset? : Int32) -> Unit raise WgpuError
-
-pub(all) struct BufferUsage {
-  // private fields
-}
-pub fn BufferUsage::bits(Self) -> Int32
-pub fn BufferUsage::combine(Self, Self) -> Self
-pub fn BufferUsage::copy_dst() -> Self
-pub fn BufferUsage::copy_src() -> Self
-pub fn BufferUsage::index() -> Self
-pub fn BufferUsage::indirect() -> Self
-pub fn BufferUsage::none() -> Self
-pub fn BufferUsage::storage() -> Self
-pub fn BufferUsage::uniform() -> Self
-pub fn BufferUsage::vertex() -> Self
-
-pub struct CommandList {
-  // private fields
-}
-pub fn CommandList::begin_pass(Self, Texture, load_op? : LoadOp, r? : Double, g? : Double, b? : Double, a? : Double, depth? : Texture?, depth_load_op? : LoadOp, depth_clear? : Double, resolve? : Texture?) -> Unit raise WgpuError
-pub fn CommandList::destroy(Self) -> Unit
-pub fn CommandList::draw(Self, Int32, instances? : Int32) -> Unit
-pub fn CommandList::draw_indexed(Self, Int32, instances? : Int32, first_index? : Int32, base_vertex? : Int32, first_instance? : Int32) -> Unit
-pub fn CommandList::end_pass(Self) -> Unit raise WgpuError
-pub fn CommandList::set_bind_group(Self, Int32, BindGroup) -> Unit raise WgpuError
-pub fn CommandList::set_index(Self, Buffer, IndexFormat, offset? : Int32, size? : Int32) -> Unit raise WgpuError
-pub fn CommandList::set_pipeline(Self, Pipeline) -> Unit
-pub fn CommandList::set_vertex(Self, Int32, Buffer, offset? : Int32) -> Unit raise WgpuError
-
-pub(all) enum CompareOp {
-  Never
-  Less
-  Equal
-  LessEqual
-  Greater
-  NotEqual
-  GreaterEqual
-  Always
-}
-pub fn CompareOp::code(Self) -> Int32
-
-pub struct Device {
-  // private fields
-}
-pub fn Device::adapter_name(Self) -> String
-pub fn Device::backend_type(Self) -> Int32
-pub fn Device::create(String, validation? : Bool) -> Self raise WgpuError
-pub fn Device::create_buffer(Self, Int32, usage? : BufferUsage) -> Buffer raise WgpuError
-pub fn Device::create_command_list(Self) -> CommandList raise WgpuError
-pub fn Device::create_render_pipeline(Self, Shader, Shader?, vs_entry? : String, fs_entry? : String, format? : TextureFormat, topology? : Topology, vertex_layouts? : Array[VertexBufferLayout], samples? : Int32, depth_format? : TextureFormat?, depth_write? : Bool, depth_compare? : CompareOp, depth_bias? : Int32, depth_bias_slope? : Double) -> Pipeline raise WgpuError
-pub fn Device::create_sampler(Self, desc? : SamplerDesc) -> Sampler raise WgpuError
-pub fn Device::create_shader(Self, String) -> Shader raise WgpuError
-pub fn Device::create_shader_from_words(Self, FixedArray[UInt32]) -> Shader raise WgpuError
-pub fn Device::create_texture(Self, Int32, Int32, format? : TextureFormat, usage? : TextureUsage, samples? : Int32) -> Texture raise WgpuError
-pub fn Device::create_texture_with_data(Self, Int32, Int32, format? : TextureFormat, usage? : TextureUsage, data? : Bytes) -> Texture raise WgpuError
-pub fn Device::destroy(Self) -> Unit
-pub fn Device::is_lost(Self) -> Bool
-pub fn Device::max_texture_dimension_2d(Self) -> Int32
-pub fn Device::min_uniform_buffer_offset_alignment(Self) -> Int32
-pub fn Device::submit(Self, CommandList) -> Unit raise WgpuError
-pub fn Device::validation_errors(Self) -> Int32
-pub fn Device::wait_idle(Self) -> Bool
-
-pub(all) enum Filter {
-  Nearest
-  Linear
-}
-pub fn Filter::code(Self) -> Int32
-
-pub(all) enum IndexFormat {
-  Uint16
-  Uint32
-}
-pub fn IndexFormat::code(Self) -> Int32
-
-pub(all) enum LoadOp {
-  Clear
-  Load
-}
-pub fn LoadOp::code(Self) -> Int32
-
-pub struct Pipeline {
-  // private fields
-}
-pub fn Pipeline::create_bind_group(Self, Array[BindEntry]) -> BindGroup raise WgpuError
-pub fn Pipeline::destroy(Self) -> Unit
-
-pub(all) enum Platform {
-  Linux
-  Windows
-  MacOS
-}
-pub fn Platform::code(Self) -> Int32
-
-pub(all) enum PresentMode {
-  Fifo
-  Mailbox
-  Immediate
-}
-pub fn PresentMode::code(Self) -> Int32
-
-pub struct Sampler {
-  // private fields
-}
-pub fn Sampler::destroy(Self) -> Unit
-
-pub(all) struct SamplerDesc {
-  mag : Filter
-  min : Filter
-  mipmap : Filter
-  address : AddressMode
-  min_lod : Float
-  max_lod : Float
-  anisotropy : Float
-  compare : CompareOp?
-}
-pub fn SamplerDesc::new(mag? : Filter, min? : Filter, mipmap? : Filter, address? : AddressMode, min_lod? : Float, max_lod? : Float, anisotropy? : Float, compare? : CompareOp) -> Self
-
-pub struct Shader {
-  // private fields
-}
-pub fn Shader::destroy(Self) -> Unit
-
-pub(all) enum StepMode {
-  Vertex
-  Instance
-}
-pub fn StepMode::code(Self) -> Int32
-
-pub struct Surface {
-  // private fields
-}
-pub fn Surface::acquire(Self, Device) -> Texture raise WgpuError
-pub fn Surface::configure(Self, Device, Int32, Int32, TextureFormat, present_mode? : PresentMode, copy_src? : Bool) -> Unit raise WgpuError
-pub fn Surface::create(Device, Platform, Bool, UInt64, UInt64) -> Self raise WgpuError
-pub fn Surface::destroy(Self) -> Unit
-pub fn Surface::preferred_format(Self, TextureFormat) -> TextureFormat
-pub fn Surface::present(Self) -> Unit raise WgpuError
-
-pub struct Texture {
-  // private fields
-}
-pub fn Texture::destroy(Self) -> Unit
-pub fn Texture::height(Self) -> Int32
-pub fn Texture::readback(Self, Device) -> Bytes raise WgpuError
-pub fn Texture::width(Self) -> Int32
-
-pub(all) enum TextureFormat {
-  RGBA8
-  BGRA8
-  RGBA8Srgb
-  BGRA8Srgb
-  RGBA16F
-  RG16F
-  R8
-  RGBA32F
-  Depth32F
-  Depth24Stencil8
-}
-pub fn TextureFormat::code(Self) -> Int32
-pub fn TextureFormat::from_code(Int32) -> Self
-
-pub(all) struct TextureUsage {
-  // private fields
-}
-pub fn TextureUsage::bits(Self) -> Int32
-pub fn TextureUsage::combine(Self, Self) -> Self
-pub fn TextureUsage::copy_dst() -> Self
-pub fn TextureUsage::copy_src() -> Self
-pub fn TextureUsage::none() -> Self
-pub fn TextureUsage::render_attachment() -> Self
-pub fn TextureUsage::sampled() -> Self
-pub fn TextureUsage::storage() -> Self
-
-pub(all) enum Topology {
-  TriangleList
-  TriangleStrip
-  LineList
-  LineStrip
-  PointList
-}
-pub fn Topology::code(Self) -> Int32
-
-pub(all) struct VertexAttribute {
-  location : Int32
-  format : VertexFormat
-  offset : Int32
-}
-pub fn VertexAttribute::new(Int32, VertexFormat, Int32) -> Self
-
-pub(all) struct VertexBufferLayout {
-  stride : Int32
-  step_mode : StepMode
-  attributes : Array[VertexAttribute]
-}
-pub fn VertexBufferLayout::new(Int32, Array[VertexAttribute], step_mode? : StepMode) -> Self
-
-pub(all) enum VertexFormat {
-  Float2
-  Float3
-  Float4
-  Float1
-  Int1
-  Uint1
-  Unorm8x4
-  Uint16x4
-}
-pub fn VertexFormat::code(Self) -> Int32
 
 // Type aliases
+pub using @types {type AddressMode}
+
+pub using @native {type BindEntry}
+
+pub using @native {type BindGroup}
+
+pub using @types {type BlendFactor}
+
+pub using @types {type BlendOp}
+
+pub using @types {type BlendState}
+
+pub using @native {type Buffer}
+
+pub using @types {type BufferUsage}
+
+pub using @native {type CommandList}
+
+pub using @types {type CompareOp}
+
+pub using @types {type CullMode}
+
+pub using @types {type DepthStencilState}
+
+pub using @native {type Device}
+
+pub using @types {type Filter}
+
+pub using @types {type FrontFace}
+
+pub using @types {type IndexFormat}
+
+pub using @types {type LoadOp}
+
+pub using @native {type Pipeline}
+
+pub using @types {type Platform}
+
+pub using @types {type PresentMode}
+
+pub using @native {type Sampler}
+
+pub using @types {type SamplerDesc}
+
+pub using @native {type Shader}
+
+pub using @types {type StencilFaceState}
+
+pub using @types {type StencilOp}
+
+pub using @types {type StencilState}
+
+pub using @types {type StepMode}
+
+pub using @types {type StoreOp}
+
+pub using @native {type Surface}
+
+pub using @native {type Texture}
+
+pub using @types {type TextureFormat}
+
+pub using @types {type TextureUsage}
+
+pub using @types {type Topology}
+
+pub using @types {type VertexAttribute}
+
+pub using @types {type VertexBufferLayout}
+
+pub using @types {type VertexFormat}
+
+pub using @types {type WgpuError}
 
 // Traits

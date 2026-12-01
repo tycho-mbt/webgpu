@@ -1,11 +1,8 @@
 supported_targets = "native"
 
-pkgtype(kind: "foreign_library")
+pkgtype(kind: "library")
 
 import {
-  "moonbitlang/core/encoding/utf8" @utf8,
+  "laplaceliu/tycho_webgpu/types" @wgpu_types,
+  "laplaceliu/tycho_webgpu/native" @wgpu_native,
 }
-
-options(
-  "native-stub": [ "wgpu_stub.c" ],
-)

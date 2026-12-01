@@ -56,9 +56,11 @@ choice rather than a workaround.
 
 ## Layout
 
-| File | Role |
+| Path | Role |
 |---|---|
-| `webgpu.mbt` | typed MoonBit surface (device, shader, pipeline, texture, commands) |
-| `wgpu_stub.c` | `dlopen` / `LoadLibraryA` loader, future waits, `webgpu.h` calls |
+| `types/` | target-agnostic WebGPU enums, usage bitflags, descriptors, and WGSL word helpers (`native` + `js`) |
+| `native/` | native `webgpu.h` C ABI bindings (`native.mbt` + `wgpu_stub.c`, `supported_targets = "native"`) |
+| `js/` | typed browser `navigator.gpu` bindings (`supported_targets = "js"`) |
+| `webgpu.mbt` | backward-compatible native facade re-exporting `types/` and `native/` |
 | `include/webgpu/` | vendored `webgpu.h` + `wgpu.h` |
 | `smoke/` | headless triangle: pixel gate + `validation_errors() == 0` |

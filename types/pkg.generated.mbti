@@ -1,0 +1,299 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "laplaceliu/tycho_webgpu/types"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn is_spirv_words(FixedArray[UInt32]) -> Bool
+
+pub fn wgsl_from_words(FixedArray[UInt32]) -> String
+
+pub fn wgsl_words(String) -> FixedArray[UInt32]
+
+// Errors
+pub(all) suberror WgpuError {
+  InitFailed(String)
+  DeviceFailed(String)
+  ShaderFailed(String)
+  PipelineFailed(String)
+  TextureFailed(String)
+  BufferFailed(String)
+  CommandFailed(String)
+  ReadbackFailed(String)
+  InvalidArgument(String)
+}
+pub impl Show for WgpuError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum AddressMode {
+  Repeat
+  ClampToEdge
+}
+pub fn AddressMode::code(Self) -> Int32
+pub fn AddressMode::wgpu_name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum BlendFactor {
+  Zero
+  One
+  SrcColor
+  OneMinusSrcColor
+  DstColor
+  OneMinusDstColor
+  SrcAlpha
+  OneMinusSrcAlpha
+  DstAlpha
+  OneMinusDstAlpha
+}
+pub fn BlendFactor::wgpu_name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum BlendOp {
+  Add
+  Subtract
+  ReverseSubtract
+  Min
+  Max
+}
+pub fn BlendOp::wgpu_name(Self) -> String
+
+pub(all) struct BlendState {
+  src_color : BlendFactor
+  dst_color : BlendFactor
+  color_op : BlendOp
+  src_alpha : BlendFactor
+  dst_alpha : BlendFactor
+  alpha_op : BlendOp
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct BufferUsage {
+  // private fields
+}
+pub fn BufferUsage::bits(Self) -> Int32
+pub fn BufferUsage::combine(Self, Self) -> Self
+pub fn BufferUsage::contains(Self, Self) -> Bool
+pub fn BufferUsage::copy_dst() -> Self
+pub fn BufferUsage::copy_src() -> Self
+pub fn BufferUsage::index() -> Self
+pub fn BufferUsage::indirect() -> Self
+pub fn BufferUsage::js_bits(Self) -> Int32
+pub fn BufferUsage::none() -> Self
+pub fn BufferUsage::storage() -> Self
+pub fn BufferUsage::uniform() -> Self
+pub fn BufferUsage::vertex() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum CompareOp {
+  Never
+  Less
+  Equal
+  LessEqual
+  Greater
+  NotEqual
+  GreaterEqual
+  Always
+}
+pub fn CompareOp::code(Self) -> Int32
+pub fn CompareOp::wgpu_name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum CullMode {
+  None
+  Front
+  Back
+}
+pub fn CullMode::wgpu_name(Self) -> String
+
+pub(all) struct DepthStencilState {
+  format : TextureFormat
+  depth_write : Bool
+  depth_compare : CompareOp
+  stencil : StencilState?
+  depth_bias : Int32
+  depth_bias_slope : Double
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Filter {
+  Nearest
+  Linear
+}
+pub fn Filter::code(Self) -> Int32
+pub fn Filter::wgpu_name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum FrontFace {
+  CounterClockwise
+  Clockwise
+}
+pub fn FrontFace::wgpu_name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum IndexFormat {
+  Uint16
+  Uint32
+}
+pub fn IndexFormat::code(Self) -> Int32
+pub fn IndexFormat::wgpu_name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LoadOp {
+  Clear
+  Load
+}
+pub fn LoadOp::code(Self) -> Int32
+pub fn LoadOp::wgpu_name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Platform {
+  Linux
+  Windows
+  MacOS
+}
+pub fn Platform::code(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PresentMode {
+  Fifo
+  Mailbox
+  Immediate
+}
+pub fn PresentMode::code(Self) -> Int32
+
+pub(all) struct SamplerDesc {
+  mag : Filter
+  min : Filter
+  mipmap : Filter
+  address : AddressMode
+  min_lod : Float
+  max_lod : Float
+  anisotropy : Float
+  compare : CompareOp?
+}
+pub fn SamplerDesc::new(mag? : Filter, min? : Filter, mipmap? : Filter, address? : AddressMode, min_lod? : Float, max_lod? : Float, anisotropy? : Float, compare? : CompareOp) -> Self
+
+pub(all) struct StencilFaceState {
+  compare : CompareOp
+  fail_op : StencilOp
+  depth_fail_op : StencilOp
+  pass_op : StencilOp
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum StencilOp {
+  Keep
+  Zero
+  Replace
+  IncrementAndClamp
+  DecrementAndClamp
+  Invert
+  IncrementAndWrap
+  DecrementAndWrap
+}
+pub fn StencilOp::wgpu_name(Self) -> String
+
+pub(all) struct StencilState {
+  front : StencilFaceState
+  back : StencilFaceState
+  read_mask : UInt32
+  write_mask : UInt32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum StepMode {
+  Vertex
+  Instance
+}
+pub fn StepMode::code(Self) -> Int32
+pub fn StepMode::wgpu_name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum StoreOp {
+  Store
+  Discard
+}
+pub fn StoreOp::code(Self) -> Int32
+pub fn StoreOp::wgpu_name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TextureFormat {
+  RGBA8
+  BGRA8
+  RGBA8Srgb
+  BGRA8Srgb
+  RGBA16F
+  RG16F
+  R8
+  RGBA32F
+  Depth32F
+  Depth24Stencil8
+}
+pub fn TextureFormat::code(Self) -> Int32
+pub fn TextureFormat::from_code(Int32) -> Self
+pub fn TextureFormat::from_wgpu_name(String) -> Self
+pub fn TextureFormat::is_depth(Self) -> Bool
+pub fn TextureFormat::supports_storage_binding(Self) -> Bool
+pub fn TextureFormat::texel_bytes(Self) -> Int32
+pub fn TextureFormat::wgpu_name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TextureUsage {
+  // private fields
+}
+pub fn TextureUsage::bits(Self) -> Int32
+pub fn TextureUsage::combine(Self, Self) -> Self
+pub fn TextureUsage::contains(Self, Self) -> Bool
+pub fn TextureUsage::copy_dst() -> Self
+pub fn TextureUsage::copy_src() -> Self
+pub fn TextureUsage::js_bits(Self) -> Int32
+pub fn TextureUsage::none() -> Self
+pub fn TextureUsage::render_attachment() -> Self
+pub fn TextureUsage::sampled() -> Self
+pub fn TextureUsage::storage() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Topology {
+  TriangleList
+  TriangleStrip
+  LineList
+  LineStrip
+  PointList
+}
+pub fn Topology::code(Self) -> Int32
+pub fn Topology::wgpu_name(Self) -> String
+
+pub(all) struct VertexAttribute {
+  location : Int32
+  format : VertexFormat
+  offset : Int32
+}
+pub fn VertexAttribute::new(Int32, VertexFormat, Int32) -> Self
+
+pub(all) struct VertexBufferLayout {
+  stride : Int32
+  step_mode : StepMode
+  attributes : Array[VertexAttribute]
+}
+pub fn VertexBufferLayout::new(Int32, Array[VertexAttribute], step_mode? : StepMode) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum VertexFormat {
+  Float2
+  Float3
+  Float4
+  Float1
+  Int1
+  Uint1
+  Unorm8x4
+  Uint16x4
+}
+pub fn VertexFormat::code(Self) -> Int32
+pub fn VertexFormat::wgpu_name(Self) -> String
+
+// Type aliases
+
+// Traits

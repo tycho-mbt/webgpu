@@ -1,0 +1,168 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "laplaceliu/tycho_webgpu/native"
+
+import {
+  "laplaceliu/tycho_webgpu/types",
+}
+
+// Values
+pub fn available() -> Bool
+
+pub fn is_spirv_words(FixedArray[UInt32]) -> Bool
+
+pub fn last_error() -> String
+
+pub fn wgsl_from_words(FixedArray[UInt32]) -> String
+
+pub fn wgsl_words(String) -> FixedArray[UInt32]
+
+// Errors
+
+// Types and methods
+pub(all) enum BindEntry {
+  Uniform(Int32, Buffer, Int32, Int32)
+  Texture(Int32, Texture)
+  Sampler(Int32, Sampler)
+}
+pub fn BindEntry::sampler(Int32, Sampler) -> Self
+pub fn BindEntry::texture(Int32, Texture) -> Self
+pub fn BindEntry::uniform(Int32, Buffer, offset? : Int32, size? : Int32) -> Self
+
+pub struct BindGroup {
+  // private fields
+}
+pub fn BindGroup::destroy(Self) -> Unit
+
+pub struct Buffer {
+  // private fields
+}
+pub fn Buffer::destroy(Self) -> Unit
+pub fn Buffer::size(Self) -> Int32
+pub fn Buffer::write(Self, Bytes, offset? : Int32) -> Unit raise @types.WgpuError
+pub fn Buffer::write_floats(Self, FixedArray[Float], offset? : Int32) -> Unit raise @types.WgpuError
+
+pub struct CommandList {
+  // private fields
+}
+pub fn CommandList::begin_pass(Self, Texture, load_op? : @types.LoadOp, r? : Double, g? : Double, b? : Double, a? : Double, depth? : Texture?, depth_load_op? : @types.LoadOp, depth_clear? : Double, resolve? : Texture?) -> Unit raise @types.WgpuError
+pub fn CommandList::destroy(Self) -> Unit
+pub fn CommandList::draw(Self, Int32, instances? : Int32) -> Unit
+pub fn CommandList::draw_indexed(Self, Int32, instances? : Int32, first_index? : Int32, base_vertex? : Int32, first_instance? : Int32) -> Unit
+pub fn CommandList::end_pass(Self) -> Unit raise @types.WgpuError
+pub fn CommandList::set_bind_group(Self, Int32, BindGroup) -> Unit raise @types.WgpuError
+pub fn CommandList::set_index(Self, Buffer, @types.IndexFormat, offset? : Int32, size? : Int32) -> Unit raise @types.WgpuError
+pub fn CommandList::set_pipeline(Self, Pipeline) -> Unit
+pub fn CommandList::set_vertex(Self, Int32, Buffer, offset? : Int32) -> Unit raise @types.WgpuError
+
+pub struct Device {
+  // private fields
+}
+pub fn Device::adapter_name(Self) -> String
+pub fn Device::backend_type(Self) -> Int32
+pub fn Device::create(String, validation? : Bool) -> Self raise @types.WgpuError
+pub fn Device::create_buffer(Self, Int32, usage? : @types.BufferUsage) -> Buffer raise @types.WgpuError
+pub fn Device::create_command_list(Self) -> CommandList raise @types.WgpuError
+pub fn Device::create_render_pipeline(Self, Shader, Shader?, vs_entry? : String, fs_entry? : String, format? : @types.TextureFormat, topology? : @types.Topology, vertex_layouts? : Array[@types.VertexBufferLayout], samples? : Int32, depth_format? : @types.TextureFormat?, depth_write? : Bool, depth_compare? : @types.CompareOp, depth_bias? : Int32, depth_bias_slope? : Double) -> Pipeline raise @types.WgpuError
+pub fn Device::create_sampler(Self, desc? : @types.SamplerDesc) -> Sampler raise @types.WgpuError
+pub fn Device::create_shader(Self, String) -> Shader raise @types.WgpuError
+pub fn Device::create_shader_from_words(Self, FixedArray[UInt32]) -> Shader raise @types.WgpuError
+pub fn Device::create_texture(Self, Int32, Int32, format? : @types.TextureFormat, usage? : @types.TextureUsage, samples? : Int32) -> Texture raise @types.WgpuError
+pub fn Device::create_texture_with_data(Self, Int32, Int32, format? : @types.TextureFormat, usage? : @types.TextureUsage, data? : Bytes) -> Texture raise @types.WgpuError
+pub fn Device::destroy(Self) -> Unit
+pub fn Device::is_lost(Self) -> Bool
+pub fn Device::max_texture_dimension_2d(Self) -> Int32
+pub fn Device::min_uniform_buffer_offset_alignment(Self) -> Int32
+pub fn Device::submit(Self, CommandList) -> Unit raise @types.WgpuError
+pub fn Device::validation_errors(Self) -> Int32
+pub fn Device::wait_idle(Self) -> Bool
+
+pub struct Pipeline {
+  // private fields
+}
+pub fn Pipeline::create_bind_group(Self, Array[BindEntry]) -> BindGroup raise @types.WgpuError
+pub fn Pipeline::destroy(Self) -> Unit
+
+pub struct Sampler {
+  // private fields
+}
+pub fn Sampler::destroy(Self) -> Unit
+
+pub struct Shader {
+  // private fields
+}
+pub fn Shader::destroy(Self) -> Unit
+
+pub struct Surface {
+  // private fields
+}
+pub fn Surface::acquire(Self, Device) -> Texture raise @types.WgpuError
+pub fn Surface::configure(Self, Device, Int32, Int32, @types.TextureFormat, present_mode? : @types.PresentMode, copy_src? : Bool) -> Unit raise @types.WgpuError
+pub fn Surface::create(Device, @types.Platform, Bool, UInt64, UInt64) -> Self raise @types.WgpuError
+pub fn Surface::destroy(Self) -> Unit
+pub fn Surface::preferred_format(Self, @types.TextureFormat) -> @types.TextureFormat
+pub fn Surface::present(Self) -> Unit raise @types.WgpuError
+
+pub struct Texture {
+  // private fields
+}
+pub fn Texture::destroy(Self) -> Unit
+pub fn Texture::height(Self) -> Int32
+pub fn Texture::readback(Self, Device) -> Bytes raise @types.WgpuError
+pub fn Texture::width(Self) -> Int32
+
+// Type aliases
+pub using @types {type AddressMode}
+
+pub using @types {type BlendFactor}
+
+pub using @types {type BlendOp}
+
+pub using @types {type BlendState}
+
+pub using @types {type BufferUsage}
+
+pub using @types {type CompareOp}
+
+pub using @types {type CullMode}
+
+pub using @types {type DepthStencilState}
+
+pub using @types {type Filter}
+
+pub using @types {type FrontFace}
+
+pub using @types {type IndexFormat}
+
+pub using @types {type LoadOp}
+
+pub using @types {type Platform}
+
+pub using @types {type PresentMode}
+
+pub using @types {type SamplerDesc}
+
+pub using @types {type StencilFaceState}
+
+pub using @types {type StencilOp}
+
+pub using @types {type StencilState}
+
+pub using @types {type StepMode}
+
+pub using @types {type StoreOp}
+
+pub using @types {type TextureFormat}
+
+pub using @types {type TextureUsage}
+
+pub using @types {type Topology}
+
+pub using @types {type VertexAttribute}
+
+pub using @types {type VertexBufferLayout}
+
+pub using @types {type VertexFormat}
+
+pub using @types {type WgpuError}
+
+// Traits

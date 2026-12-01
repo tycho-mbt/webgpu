@@ -1,0 +1,7 @@
+import {
+  "moonbitlang/core/encoding/utf8" @utf8,
+}
+
+// Target-agnostic WebGPU descriptors, enums, usage bitflags, and WGSL helpers.
+// Compiles cleanly for both `native` and `js` targets with zero FFI.
+pkgtype(kind: "library")

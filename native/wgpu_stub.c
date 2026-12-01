@@ -42,7 +42,7 @@
 // call goes through the function-pointer table below, and unresolved externs
 // would otherwise fail at link time.
 #define WGPU_SKIP_DECLARATIONS 1
-#include "include/webgpu/wgpu.h"
+#include "../include/webgpu/wgpu.h"
 
 // ---------------------------------------------------------------------------
 // Diagnostics

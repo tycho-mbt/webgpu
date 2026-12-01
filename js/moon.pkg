@@ -1,0 +1,7 @@
+supported_targets = "js"
+
+pkgtype(kind: "library")
+
+import {
+  "laplaceliu/tycho_webgpu/types" @wgpu_types,
+}
