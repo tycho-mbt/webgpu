@@ -3,3 +3,9 @@ import {
 }
 
 pkgtype(kind: "executable")
+
+// `tycho_webgpu` is a native-stub foreign library, so this host cannot be
+// compiled for the browser either. Declaring it lets the js build plan skip
+// this package instead of failing on the `extern "C"` symbols it would never
+// link (ADR-005 R4).
+supported_targets = "native"
