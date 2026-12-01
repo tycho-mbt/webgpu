@@ -60,3 +60,17 @@ test "usage flags produce both native C bits and standard JS bits" {
   assert_eq(busage.bits(), 68)
   assert_eq(busage.js_bits(), 0x40 | 0x08)
 }
+
+///|
+test "blend factor names follow W3C WebGPU spec" {
+  assert_eq(BlendFactor::Zero.wgpu_name(), "zero")
+  assert_eq(BlendFactor::One.wgpu_name(), "one")
+  assert_eq(BlendFactor::SrcColor.wgpu_name(), "src")
+  assert_eq(BlendFactor::OneMinusSrcColor.wgpu_name(), "one-minus-src")
+  assert_eq(BlendFactor::DstColor.wgpu_name(), "dst")
+  assert_eq(BlendFactor::OneMinusDstColor.wgpu_name(), "one-minus-dst")
+  assert_eq(BlendFactor::SrcAlpha.wgpu_name(), "src-alpha")
+  assert_eq(BlendFactor::OneMinusSrcAlpha.wgpu_name(), "one-minus-src-alpha")
+  assert_eq(BlendFactor::DstAlpha.wgpu_name(), "dst-alpha")
+  assert_eq(BlendFactor::OneMinusDstAlpha.wgpu_name(), "one-minus-dst-alpha")
+}

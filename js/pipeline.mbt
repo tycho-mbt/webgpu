@@ -98,6 +98,7 @@ extern "js" fn js_render_pipeline_create(
   vs_entry : String,
   fs_entry : String,
   color_format : String,
+  color_write : Bool,
   topology : String,
   cull_mode : String,
   front_face : String,
@@ -106,7 +107,7 @@ extern "js" fn js_render_pipeline_create(
   blend : JsBlendObject,
   ds : JsDepthStencilObject,
 ) -> JsGpuRenderPipeline =
-  "(d, vs, fs, hasFs, vEntry, fEntry, colorFormat, topology, cullMode, frontFace, samples, buffers, blend, depthStencil) => { if (!d || d.state !== 1 || !d.dev || !vs) return null; const pdesc = { layout: 'auto', vertex: { module: vs, entryPoint: vEntry, buffers }, primitive: { topology, cullMode, frontFace }, multisample: { count: samples } }; if (hasFs && fs) { const target = { format: colorFormat }; if (blend) target.blend = blend; pdesc.fragment = { module: fs, entryPoint: fEntry, targets: [target] }; } if (depthStencil) pdesc.depthStencil = depthStencil; d.dev.pushErrorScope('validation'); let pipe = null; try { pipe = d.dev.createRenderPipeline(pdesc); } catch (e) { d.err = 'createRenderPipeline threw: ' + (e && e.message ? e.message : String(e)); } d.dev.popErrorScope().then((e) => { if (e) { d.err = 'pipeline validation failed: ' + e.message; try { console.error('[tycho rhi] ' + d.err); } catch (e2) {} } }).catch(() => {}); return pipe; }"
+  "(d, vs, fs, hasFs, vEntry, fEntry, colorFormat, colorWrite, topology, cullMode, frontFace, samples, buffers, blend, depthStencil) => { if (!d || d.state !== 1 || !d.dev || !vs) return null; const pdesc = { layout: 'auto', vertex: { module: vs, entryPoint: vEntry, buffers }, primitive: { topology, cullMode, frontFace }, multisample: { count: samples } }; if (hasFs && fs) { const target = { format: colorFormat, writeMask: colorWrite ? 0xF : 0 }; if (blend) target.blend = blend; pdesc.fragment = { module: fs, entryPoint: fEntry, targets: [target] }; } if (depthStencil) pdesc.depthStencil = depthStencil; d.dev.pushErrorScope('validation'); let pipe = null; try { pipe = d.dev.createRenderPipeline(pdesc); } catch (e) { d.err = 'createRenderPipeline threw: ' + (e && e.message ? e.message : String(e)); } d.dev.popErrorScope().then((e) => { if (e) { d.err = 'pipeline validation failed: ' + e.message; try { console.error('[tycho rhi] ' + d.err); } catch (e2) {} } }).catch(() => {}); return pipe; }"
 
 extern "js" fn js_render_pipeline_valid(p : JsGpuRenderPipeline) -> Bool =
   "(p) => !!p"
@@ -221,6 +222,7 @@ pub fn Device::create_render_pipeline(
   vs_entry? : String = "vs_main",
   fs_entry? : String = "fs_main",
   color_format? : TextureFormat = TextureFormat::RGBA8,
+  color_write? : Bool = true,
   topology? : Topology = Topology::TriangleList,
   cull_mode? : CullMode = CullMode::None,
   front_face? : FrontFace = FrontFace::CounterClockwise,
@@ -291,6 +293,7 @@ pub fn Device::create_render_pipeline(
     vs_entry,
     fs_entry,
     color_format.wgpu_name(),
+    color_write,
     topology.wgpu_name(),
     cull_mode.wgpu_name(),
     front_face.wgpu_name(),
