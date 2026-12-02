@@ -1,4 +1,4 @@
-// Pure-MoonBit native WebGPU bindings over the standard `webgpu.h` C ABI.
+// Pure-MoonBit native WebGPU bindings over the standard `webgpu.h` + `wgpu.h` C ABI.
 //
 // `wgpu_stub.c` resolves wgpu-native / Dawn at runtime (zero link flags) and
 // pumps `wgpuInstanceProcessEvents` so native callers see synchronous APIs.
@@ -19,6 +19,7 @@ pub using @wgpu_types {
   type TextureUsage,
   type Filter,
   type AddressMode,
+  type BorderColor,
   type CompareOp,
   type BlendFactor,
   type BlendOp,
@@ -38,7 +39,7 @@ pub using @wgpu_types {
 }
 
 // ---------------------------------------------------------------------------
-// Native shim
+// Native shim FFI
 // ---------------------------------------------------------------------------
 
 extern "c" fn init_ffi() -> Int32 = "tycho_wgpu_init"
@@ -58,13 +59,35 @@ extern "c" fn device_wait_idle_ffi(device : UInt64) -> Int32 = "tycho_wgpu_devic
 
 extern "c" fn device_validation_errors_ffi(device : UInt64) -> Int32 = "tycho_wgpu_device_validation_errors"
 
+extern "c" fn device_push_error_scope_ffi(device : UInt64, filter : Int) = "tycho_wgpu_device_push_error_scope"
+
+extern "c" fn device_pop_error_scope_ffi(device : UInt64) -> Int32 = "tycho_wgpu_device_pop_error_scope"
+
 extern "c" fn device_lost_ffi(device : UInt64) -> Int32 = "tycho_wgpu_device_lost"
 
 extern "c" fn device_backend_type_ffi(device : UInt64) -> Int32 = "tycho_wgpu_device_backend_type"
 
+extern "c" fn device_is_discrete_ffi(device : UInt64) -> Int32 = "tycho_wgpu_device_is_discrete"
+
 extern "c" fn device_max_texture_dimension_2d_ffi(device : UInt64) -> Int32 = "tycho_wgpu_device_max_texture_dimension_2d"
 
+extern "c" fn device_max_texture_array_layers_ffi(device : UInt64) -> Int32 = "tycho_wgpu_device_max_texture_array_layers"
+
 extern "c" fn device_min_uniform_offset_alignment_ffi(device : UInt64) -> Int32 = "tycho_wgpu_device_min_uniform_offset_alignment"
+
+extern "c" fn device_supports_indirect_first_instance_ffi(
+  device : UInt64,
+) -> Int32 = "tycho_wgpu_device_supports_indirect_first_instance"
+
+extern "c" fn device_supports_multi_draw_indirect_count_ffi(
+  device : UInt64,
+) -> Int32 = "tycho_wgpu_device_supports_multi_draw_indirect_count"
+
+extern "c" fn device_supports_timestamp_query_ffi(device : UInt64) -> Int32 = "tycho_wgpu_device_supports_timestamp_query"
+
+extern "c" fn device_supports_clamp_to_border_ffi(device : UInt64) -> Int32 = "tycho_wgpu_device_supports_clamp_to_border"
+
+extern "c" fn device_supports_bindless_ffi(device : UInt64) -> Int32 = "tycho_wgpu_device_supports_bindless"
 
 extern "c" fn device_adapter_name_ffi(device : UInt64) -> Bytes = "tycho_wgpu_device_adapter_name"
 
@@ -84,8 +107,8 @@ extern "c" fn shader_create_words_ffi(
 
 extern "c" fn shader_destroy_ffi(shader : UInt64) = "tycho_wgpu_shader_destroy"
 
-#borrow(vs_entry, fs_entry, strides, attrs)
-extern "c" fn render_pipeline_create_ffi(
+#borrow(vs_entry, fs_entry, color_formats, color_writes, color_blends, strides, attrs, stencil_params, bgl0_entries)
+extern "c" fn render_pipeline_create_ex_ffi(
   device : UInt64,
   vs : UInt64,
   fs : UInt64,
@@ -93,30 +116,52 @@ extern "c" fn render_pipeline_create_ffi(
   vs_len : Int,
   fs_entry : Bytes,
   fs_len : Int,
-  format_code : Int,
+  color_count : Int,
+  color_formats : FixedArray[Int],
+  color_writes : FixedArray[Int],
+  color_blends : FixedArray[Int],
   topology_code : Int,
+  cull_mode : Int,
+  front_face : Int,
   strides : FixedArray[Int],
   stride_count : Int,
   attrs : FixedArray[Int],
   attr_count : Int,
   sample_count : Int,
   depth_format : Int,
-  depth_write : Bool,
+  depth_write : Int,
   depth_compare : Int,
   depth_bias : Int,
   depth_bias_slope : Double,
-) -> UInt64 = "tycho_wgpu_render_pipeline_create"
+  stencil_params : FixedArray[Int],
+  bgl0_entries : FixedArray[Int],
+  bgl0_count : Int,
+  bindless : UInt64,
+) -> UInt64 = "tycho_wgpu_render_pipeline_create_ex"
+
+#borrow(entry, bgl0_entries)
+extern "c" fn compute_pipeline_create_ffi(
+  device : UInt64,
+  cs : UInt64,
+  entry : Bytes,
+  entry_len : Int,
+  bgl0_entries : FixedArray[Int],
+  bgl0_count : Int,
+) -> UInt64 = "tycho_wgpu_compute_pipeline_create"
 
 extern "c" fn pipeline_destroy_ffi(pipeline : UInt64) = "tycho_wgpu_pipeline_destroy"
 
-extern "c" fn texture_create_ffi(
+extern "c" fn texture_create_ex_ffi(
   device : UInt64,
   width : Int,
   height : Int,
+  layers : Int,
+  mip_levels : Int,
+  is_cubemap : Int,
   format_code : Int,
   usage_bits : Int,
   samples : Int,
-) -> UInt64 = "tycho_wgpu_texture_create"
+) -> UInt64 = "tycho_wgpu_texture_create_ex"
 
 extern "c" fn texture_destroy_ffi(texture : UInt64) = "tycho_wgpu_texture_destroy"
 
@@ -131,55 +176,177 @@ extern "c" fn texture_create_uploaded_ffi(
   len : Int,
 ) -> UInt64 = "tycho_wgpu_texture_create_uploaded"
 
+#borrow(data)
+extern "c" fn texture_write_subregion_ffi(
+  texture : UInt64,
+  x : Int,
+  y : Int,
+  w : Int,
+  h : Int,
+  mip_level : Int,
+  array_layer : Int,
+  data : Bytes,
+  len : Int,
+) -> Int32 = "tycho_wgpu_texture_write_subregion"
+
 extern "c" fn texture_width_ffi(texture : UInt64) -> Int32 = "tycho_wgpu_texture_width"
 
 extern "c" fn texture_height_ffi(texture : UInt64) -> Int32 = "tycho_wgpu_texture_height"
 
+extern "c" fn texture_mip_levels_ffi(texture : UInt64) -> Int32 = "tycho_wgpu_texture_mip_levels"
+
+extern "c" fn texture_layers_ffi(texture : UInt64) -> Int32 = "tycho_wgpu_texture_layers"
+
 #borrow(dst)
-extern "c" fn texture_readback_ffi(
+extern "c" fn texture_readback_mip_ffi(
   device : UInt64,
   texture : UInt64,
+  mip_level : Int,
+  array_layer : Int,
   dst : Bytes,
   dst_len : Int,
-) -> Int32 = "tycho_wgpu_texture_readback"
+) -> Int32 = "tycho_wgpu_texture_readback_mip"
 
 extern "c" fn cmd_create_ffi(device : UInt64) -> UInt64 = "tycho_wgpu_cmd_create"
 
-extern "c" fn cmd_begin_pass_ffi(
+#borrow(color_texs, resolve_texs, color_ops, color_clears, depth_ops)
+extern "c" fn cmd_begin_pass_ex_ffi(
   cmd : UInt64,
-  texture : UInt64,
-  load_op : Int,
-  r : Double,
-  g : Double,
-  b : Double,
-  a : Double,
+  color_count : Int,
+  color_texs : FixedArray[UInt64],
+  resolve_texs : FixedArray[UInt64],
+  color_ops : FixedArray[Int],
+  color_clears : FixedArray[Double],
   depth_texture : UInt64,
-  depth_load_op : Int,
+  depth_ops : FixedArray[Int],
   depth_clear : Double,
-  resolve_texture : UInt64,
-) -> Int32 = "tycho_wgpu_cmd_begin_pass"
+) -> Int32 = "tycho_wgpu_cmd_begin_pass_ex"
 
 extern "c" fn cmd_set_pipeline_ffi(cmd : UInt64, pipeline : UInt64) = "tycho_wgpu_cmd_set_pipeline"
 
-extern "c" fn cmd_draw_ffi(cmd : UInt64, vertices : Int, instances : Int) = "tycho_wgpu_cmd_draw"
+extern "c" fn cmd_set_viewport_ffi(
+  cmd : UInt64,
+  x : Float,
+  y : Float,
+  w : Float,
+  h : Float,
+  min_d : Float,
+  max_d : Float,
+) = "tycho_wgpu_cmd_set_viewport"
+
+extern "c" fn cmd_set_scissor_ffi(
+  cmd : UInt64,
+  x : Int,
+  y : Int,
+  w : Int,
+  h : Int,
+) = "tycho_wgpu_cmd_set_scissor"
+
+extern "c" fn cmd_set_stencil_reference_ffi(cmd : UInt64, reference : Int) = "tycho_wgpu_cmd_set_stencil_reference"
+
+extern "c" fn cmd_draw_full_ffi(
+  cmd : UInt64,
+  vertices : Int,
+  instances : Int,
+  first_vertex : Int,
+  first_instance : Int,
+) = "tycho_wgpu_cmd_draw_full"
+
+extern "c" fn cmd_draw_indirect_ffi(
+  cmd : UInt64,
+  buffer : UInt64,
+  offset : Int,
+  draw_count : Int,
+  stride : Int,
+) = "tycho_wgpu_cmd_draw_indirect"
+
+extern "c" fn cmd_draw_indexed_indirect_ffi(
+  cmd : UInt64,
+  buffer : UInt64,
+  offset : Int,
+  draw_count : Int,
+  stride : Int,
+) = "tycho_wgpu_cmd_draw_indexed_indirect"
+
+extern "c" fn cmd_draw_indirect_count_ffi(
+  cmd : UInt64,
+  buffer : UInt64,
+  offset : Int,
+  count_buffer : UInt64,
+  count_offset : Int,
+  max_count : Int,
+  stride : Int,
+) = "tycho_wgpu_cmd_draw_indirect_count"
+
+extern "c" fn cmd_draw_indexed_indirect_count_ffi(
+  cmd : UInt64,
+  buffer : UInt64,
+  offset : Int,
+  count_buffer : UInt64,
+  count_offset : Int,
+  max_count : Int,
+  stride : Int,
+) = "tycho_wgpu_cmd_draw_indexed_indirect_count"
 
 extern "c" fn cmd_end_pass_ffi(cmd : UInt64) -> Int32 = "tycho_wgpu_cmd_end_pass"
+
+extern "c" fn cmd_begin_compute_pass_ffi(cmd : UInt64) -> Int32 = "tycho_wgpu_cmd_begin_compute_pass"
+
+extern "c" fn cmd_end_compute_pass_ffi(cmd : UInt64) = "tycho_wgpu_cmd_end_compute_pass"
+
+extern "c" fn cmd_compute_set_pipeline_ffi(cmd : UInt64, pipeline : UInt64) = "tycho_wgpu_cmd_compute_set_pipeline"
+
+extern "c" fn cmd_compute_set_bind_group_ffi(
+  cmd : UInt64,
+  index : Int,
+  group : UInt64,
+) -> Int32 = "tycho_wgpu_cmd_compute_set_bind_group"
+
+extern "c" fn cmd_dispatch_ffi(cmd : UInt64, x : Int, y : Int, z : Int) = "tycho_wgpu_cmd_dispatch"
+
+extern "c" fn cmd_dispatch_indirect_ffi(
+  cmd : UInt64,
+  buffer : UInt64,
+  offset : Int,
+) = "tycho_wgpu_cmd_dispatch_indirect"
+
+extern "c" fn cmd_copy_buffer_ffi(
+  cmd : UInt64,
+  src : UInt64,
+  src_off : Int,
+  dst : UInt64,
+  dst_off : Int,
+  size : Int,
+) -> Int32 = "tycho_wgpu_cmd_copy_buffer"
+
+extern "c" fn cmd_set_bindless_ffi(
+  cmd : UInt64,
+  group_index : Int,
+  heap : UInt64,
+) -> Int32 = "tycho_wgpu_cmd_set_bindless"
+
+extern "c" fn cmd_write_timestamp_ffi(
+  cmd : UInt64,
+  pool : UInt64,
+  index : Int,
+) -> Int32 = "tycho_wgpu_cmd_write_timestamp"
 
 extern "c" fn cmd_submit_ffi(device : UInt64, cmd : UInt64) -> Int32 = "tycho_wgpu_cmd_submit"
 
 extern "c" fn cmd_destroy_ffi(cmd : UInt64) = "tycho_wgpu_cmd_destroy"
 
-extern "c" fn sampler_create_ffi(
+extern "c" fn sampler_create_ex_ffi(
   device : UInt64,
   mag : Int,
   min : Int,
   mipmap : Int,
   address : Int,
+  border_color : Int,
   min_lod : Float,
   max_lod : Float,
   anisotropy : Float,
   compare : Int,
-) -> UInt64 = "tycho_wgpu_sampler_create"
+) -> UInt64 = "tycho_wgpu_sampler_create_ex"
 
 extern "c" fn sampler_destroy_ffi(sampler : UInt64) = "tycho_wgpu_sampler_destroy"
 
@@ -204,6 +371,14 @@ extern "c" fn buffer_write_floats_ffi(
   data : FixedArray[Float],
   count : Int,
 ) -> Int32 = "tycho_wgpu_buffer_write_floats"
+
+#borrow(dst)
+extern "c" fn buffer_readback_ffi(
+  device : UInt64,
+  buffer : UInt64,
+  dst : Bytes,
+  dst_len : Int,
+) -> Int32 = "tycho_wgpu_buffer_readback"
 
 extern "c" fn buffer_size_ffi(buffer : UInt64) -> Int32 = "tycho_wgpu_buffer_size"
 
@@ -269,6 +444,29 @@ extern "c" fn cmd_set_bind_group_ffi(
   index : Int,
   group : UInt64,
 ) -> Int32 = "tycho_wgpu_cmd_set_bind_group"
+
+extern "c" fn bindless_create_ffi(device : UInt64, capacity : Int) -> UInt64 = "tycho_wgpu_bindless_create"
+
+extern "c" fn bindless_register_ffi(
+  heap : UInt64,
+  texture : UInt64,
+  sampler : UInt64,
+) -> Int32 = "tycho_wgpu_bindless_register"
+
+extern "c" fn bindless_unregister_ffi(heap : UInt64, slot : Int) = "tycho_wgpu_bindless_unregister"
+
+extern "c" fn bindless_destroy_ffi(heap : UInt64) = "tycho_wgpu_bindless_destroy"
+
+extern "c" fn query_pool_create_ffi(device : UInt64, count : Int) -> UInt64 = "tycho_wgpu_query_pool_create"
+
+extern "c" fn query_pool_destroy_ffi(pool : UInt64) = "tycho_wgpu_query_pool_destroy"
+
+#borrow(out_ns)
+extern "c" fn query_pool_resolve_ns_ffi(
+  pool : UInt64,
+  out_ns : FixedArray[Double],
+  count : Int,
+) -> Int32 = "tycho_wgpu_query_pool_resolve_ns"
 
 extern "c" fn surface_create_ffi(
   device : UInt64,
@@ -353,8 +551,18 @@ pub fn Device::backend_type(self : Device) -> Int {
 }
 
 ///|
+pub fn Device::is_discrete(self : Device) -> Bool {
+  device_is_discrete_ffi(self.handle) != 0
+}
+
+///|
 pub fn Device::max_texture_dimension_2d(self : Device) -> Int {
   device_max_texture_dimension_2d_ffi(self.handle).to_int()
+}
+
+///|
+pub fn Device::max_texture_array_layers(self : Device) -> Int {
+  device_max_texture_array_layers_ffi(self.handle).to_int()
 }
 
 ///|
@@ -363,8 +571,47 @@ pub fn Device::min_uniform_buffer_offset_alignment(self : Device) -> Int {
 }
 
 ///|
+pub fn Device::supports_indirect_first_instance(self : Device) -> Bool {
+  device_supports_indirect_first_instance_ffi(self.handle) != 0
+}
+
+///|
+pub fn Device::supports_multi_draw_indirect_count(self : Device) -> Bool {
+  device_supports_multi_draw_indirect_count_ffi(self.handle) != 0
+}
+
+///|
+pub fn Device::supports_timestamp_query(self : Device) -> Bool {
+  device_supports_timestamp_query_ffi(self.handle) != 0
+}
+
+///|
+pub fn Device::supports_clamp_to_border(self : Device) -> Bool {
+  device_supports_clamp_to_border_ffi(self.handle) != 0
+}
+
+///|
+pub fn Device::supports_bindless(self : Device) -> Bool {
+  device_supports_bindless_ffi(self.handle) != 0
+}
+
+///|
 pub fn Device::validation_errors(self : Device) -> Int {
   device_validation_errors_ffi(self.handle).to_int()
+}
+
+///|
+/// Push a WebGPU error scope (`0` = Validation, `1` = OutOfMemory, `2` = Internal).
+pub fn Device::push_error_scope(self : Device, filter? : Int = 0) -> Unit {
+  device_push_error_scope_ffi(self.handle, filter)
+}
+
+///|
+/// Pop the current WebGPU error scope synchronously. Returns `0` when no error
+/// occurred, `1` for Validation, `2` for OutOfMemory, `3` for Internal, or `-1`
+/// if popping failed.
+pub fn Device::pop_error_scope(self : Device) -> Int {
+  device_pop_error_scope_ffi(self.handle).to_int()
 }
 
 ///|
@@ -425,26 +672,113 @@ pub fn Shader::destroy(self : Shader) -> Unit {
 }
 
 ///|
-pub struct Pipeline {
+pub(all) struct ColorTargetDesc {
+  format : TextureFormat
+  write : Bool
+  blend : BlendState?
+}
+
+///|
+pub fn ColorTargetDesc::new(
+  format : TextureFormat,
+  write? : Bool = true,
+  blend? : BlendState,
+) -> ColorTargetDesc {
+  { format, write, blend }
+}
+
+///|
+/// Explicit group-0 binding layout entry (4-int packed ABI matching `wgpu_stub.c`).
+/// `kind`: 0=Uniform, 1=ReadOnlyStorage, 2=Storage, 3=FilteringSampler,
+/// 4=NonFilteringSampler, 5=ComparisonSampler, 6=TextureFloat, 7=TextureDepth,
+/// 8=StorageTextureWriteOnly, 9=StorageTextureReadWrite, 10=TextureUnfilterableFloat.
+/// `visibility`: bitmask 1=Vertex, 2=Fragment, 4=Compute.
+pub(all) struct BindGroupLayoutEntryDesc {
+  binding : Int
+  kind : Int
+  visibility : Int
+  extra : Int
+}
+
+///|
+pub struct BindlessHeap {
   priv handle : UInt64
 }
 
 ///|
-pub fn Device::create_render_pipeline(
+pub fn Device::create_bindless_heap(
+  self : Device,
+  capacity : Int,
+) -> BindlessHeap raise WgpuError {
+  let handle = bindless_create_ffi(self.handle, capacity)
+  if handle == (0 : UInt64) {
+    raise WgpuError::DeviceFailed(last_error())
+  }
+  { handle, }
+}
+
+///|
+pub fn BindlessHeap::register(
+  self : BindlessHeap,
+  texture : Texture,
+  sampler : Sampler,
+) -> Int raise WgpuError {
+  let slot = bindless_register_ffi(self.handle, texture.handle, sampler.handle).to_int()
+  if slot < 0 {
+    raise WgpuError::DeviceFailed(last_error())
+  }
+  slot
+}
+
+///|
+pub fn BindlessHeap::unregister(self : BindlessHeap, slot : Int) -> Unit {
+  bindless_unregister_ffi(self.handle, slot)
+}
+
+///|
+pub fn BindlessHeap::destroy(self : BindlessHeap) -> Unit {
+  bindless_destroy_ffi(self.handle)
+}
+
+///|
+pub struct Pipeline {
+  priv handle : UInt64
+}
+
+fn pack_bgl0(
+  entries : Array[BindGroupLayoutEntryDesc]?,
+) -> (FixedArray[Int], Int) {
+  match entries {
+    None => (FixedArray::make(0, 0), -1)
+    Some(list) => {
+      let arr = FixedArray::make(list.length() * 4, 0)
+      for i = 0; i < list.length(); i = i + 1 {
+        arr[i * 4] = list[i].binding
+        arr[i * 4 + 1] = list[i].kind
+        arr[i * 4 + 2] = list[i].visibility
+        arr[i * 4 + 3] = list[i].extra
+      }
+      (arr, list.length())
+    }
+  }
+}
+
+///|
+pub fn Device::create_render_pipeline_ex(
   self : Device,
   vs : Shader,
   fs : Shader?,
   vs_entry? : String = "vs_main",
   fs_entry? : String = "fs_main",
-  format? : TextureFormat = TextureFormat::RGBA8,
+  color_targets? : Array[ColorTargetDesc] = [],
   topology? : Topology = Topology::TriangleList,
+  cull_mode? : CullMode = CullMode::None,
+  front_face? : FrontFace = FrontFace::CounterClockwise,
   vertex_layouts? : Array[VertexBufferLayout] = [],
   samples? : Int = 1,
-  depth_format? : TextureFormat? = None,
-  depth_write? : Bool = false,
-  depth_compare? : CompareOp = CompareOp::Always,
-  depth_bias? : Int = 0,
-  depth_bias_slope? : Double = 0.0,
+  depth_stencil? : DepthStencilState,
+  bgl0? : Array[BindGroupLayoutEntryDesc],
+  bindless? : BindlessHeap,
 ) -> Pipeline raise WgpuError {
   if samples != 1 && samples != 4 {
     raise WgpuError::InvalidArgument("WebGPU accepts 1 or 4 samples per pixel")
@@ -455,9 +789,26 @@ pub fn Device::create_render_pipeline(
   }
   let vs_name = @utf8.encode(vs_entry)
   let fs_name = @utf8.encode(fs_entry)
-  let depth_code = match depth_format {
-    Some(format) => format.code()
-    None => -1
+  let ccount = color_targets.length()
+  let cfmts = FixedArray::make(ccount, 0)
+  let cwrites = FixedArray::make(ccount, 1)
+  let cblends = FixedArray::make(ccount * 7, 0)
+  for i = 0; i < ccount; i = i + 1 {
+    let ct = color_targets[i]
+    cfmts[i] = ct.format.code()
+    cwrites[i] = if ct.write { 1 } else { 0 }
+    match ct.blend {
+      Some(b) => {
+        cblends[i * 7] = 1
+        cblends[i * 7 + 1] = b.src_color.code()
+        cblends[i * 7 + 2] = b.dst_color.code()
+        cblends[i * 7 + 3] = b.color_op.code()
+        cblends[i * 7 + 4] = b.src_alpha.code()
+        cblends[i * 7 + 5] = b.dst_alpha.code()
+        cblends[i * 7 + 6] = b.alpha_op.code()
+      }
+      None => cblends[i * 7] = 0
+    }
   }
   let strides = FixedArray::make(vertex_layouts.length(), 0)
   let mut attr_count = 0
@@ -478,7 +829,42 @@ pub fn Device::create_render_pipeline(
       cursor = cursor + 1
     }
   }
-  let handle = render_pipeline_create_ffi(
+  let stencil_params = FixedArray::make(11, 0)
+  let (depth_code, depth_write, depth_compare, depth_bias, depth_bias_slope) = match
+    depth_stencil {
+    Some(ds) => {
+      match ds.stencil {
+        Some(st) => {
+          stencil_params[0] = 1
+          stencil_params[1] = st.front.compare.code()
+          stencil_params[2] = st.front.fail_op.code()
+          stencil_params[3] = st.front.depth_fail_op.code()
+          stencil_params[4] = st.front.pass_op.code()
+          stencil_params[5] = st.back.compare.code()
+          stencil_params[6] = st.back.fail_op.code()
+          stencil_params[7] = st.back.depth_fail_op.code()
+          stencil_params[8] = st.back.pass_op.code()
+          stencil_params[9] = st.read_mask.reinterpret_as_int()
+          stencil_params[10] = st.write_mask.reinterpret_as_int()
+        }
+        None => ()
+      }
+      (
+        ds.format.code(),
+        if ds.depth_write { 1 } else { 0 },
+        ds.depth_compare.code(),
+        ds.depth_bias,
+        ds.depth_bias_slope,
+      )
+    }
+    None => (-1, 0, CompareOp::Always.code(), 0, 0.0)
+  }
+  let (bgl0_arr, bgl0_count) = pack_bgl0(bgl0)
+  let bindless_h = match bindless {
+    Some(h) => h.handle
+    None => (0 : UInt64)
+  }
+  let handle = render_pipeline_create_ex_ffi(
     self.handle,
     vs.handle,
     fs_handle,
@@ -486,8 +872,13 @@ pub fn Device::create_render_pipeline(
     vs_name.length(),
     fs_name,
     fs_name.length(),
-    format.code(),
+    ccount,
+    cfmts,
+    cwrites,
+    cblends,
     topology.code(),
+    cull_mode.code(),
+    front_face.code(),
     strides,
     strides.length(),
     attrs,
@@ -495,9 +886,84 @@ pub fn Device::create_render_pipeline(
     samples,
     depth_code,
     depth_write,
-    depth_compare.code(),
+    depth_compare,
     depth_bias,
     depth_bias_slope,
+    stencil_params,
+    bgl0_arr,
+    bgl0_count,
+    bindless_h,
+  )
+  if handle == (0 : UInt64) {
+    raise WgpuError::PipelineFailed(last_error())
+  }
+  { handle, }
+}
+
+///|
+pub fn Device::create_render_pipeline(
+  self : Device,
+  vs : Shader,
+  fs : Shader?,
+  vs_entry? : String = "vs_main",
+  fs_entry? : String = "fs_main",
+  format? : TextureFormat = TextureFormat::RGBA8,
+  topology? : Topology = Topology::TriangleList,
+  vertex_layouts? : Array[VertexBufferLayout] = [],
+  samples? : Int = 1,
+  depth_format? : TextureFormat? = None,
+  depth_write? : Bool = false,
+  depth_compare? : CompareOp = CompareOp::Always,
+  depth_bias? : Int = 0,
+  depth_bias_slope? : Double = 0.0,
+) -> Pipeline raise WgpuError {
+  let color_targets : Array[ColorTargetDesc] = match fs {
+    Some(_) => [ColorTargetDesc::new(format)]
+    None => []
+  }
+  let depth_stencil : DepthStencilState? = match depth_format {
+    Some(df) =>
+      Some(
+        {
+          format: df,
+          depth_write,
+          depth_compare,
+          stencil: None,
+          depth_bias,
+          depth_bias_slope,
+        },
+      )
+    None => None
+  }
+  self.create_render_pipeline_ex(
+    vs,
+    fs,
+    vs_entry~,
+    fs_entry~,
+    color_targets~,
+    topology~,
+    vertex_layouts~,
+    samples~,
+    depth_stencil?,
+  )
+}
+
+///|
+pub fn Device::create_compute_pipeline(
+  self : Device,
+  cs : Shader,
+  entry? : String = "main",
+  bgl0? : Array[BindGroupLayoutEntryDesc],
+) -> Pipeline raise WgpuError {
+  let ename = @utf8.encode(entry)
+  let (bgl0_arr, bgl0_count) = pack_bgl0(bgl0)
+  let handle = compute_pipeline_create_ffi(
+    self.handle,
+    cs.handle,
+    ename,
+    ename.length(),
+    bgl0_arr,
+    bgl0_count,
   )
   if handle == (0 : UInt64) {
     raise WgpuError::PipelineFailed(last_error())
@@ -520,10 +986,13 @@ pub struct Texture {
 }
 
 ///|
-pub fn Device::create_texture(
+pub fn Device::create_texture_ex(
   self : Device,
   width : Int,
   height : Int,
+  layers? : Int = 1,
+  mip_levels? : Int = 1,
+  is_cubemap? : Bool = false,
   format? : TextureFormat = TextureFormat::RGBA8,
   usage? : TextureUsage = TextureUsage::render_attachment()
   .combine(TextureUsage::copy_src())
@@ -538,10 +1007,13 @@ pub fn Device::create_texture(
   if samples != 1 && samples != 4 {
     raise WgpuError::InvalidArgument("WebGPU accepts 1 or 4 samples per pixel")
   }
-  let handle = texture_create_ffi(
+  let handle = texture_create_ex_ffi(
     self.handle,
     width,
     height,
+    layers,
+    mip_levels,
+    if is_cubemap { 1 } else { 0 },
     format.code(),
     usage.bits(),
     samples,
@@ -550,6 +1022,20 @@ pub fn Device::create_texture(
     raise WgpuError::TextureFailed(last_error())
   }
   { handle, }
+}
+
+///|
+pub fn Device::create_texture(
+  self : Device,
+  width : Int,
+  height : Int,
+  format? : TextureFormat = TextureFormat::RGBA8,
+  usage? : TextureUsage = TextureUsage::render_attachment()
+  .combine(TextureUsage::copy_src())
+  .combine(TextureUsage::sampled()),
+  samples? : Int = 1,
+) -> Texture raise WgpuError {
+  self.create_texture_ex(width, height, format~, usage~, samples~)
 }
 
 ///|
@@ -592,16 +1078,76 @@ pub fn Texture::height(self : Texture) -> Int {
 }
 
 ///|
+pub fn Texture::mip_levels(self : Texture) -> Int {
+  texture_mip_levels_ffi(self.handle).to_int()
+}
+
+///|
+pub fn Texture::layers(self : Texture) -> Int {
+  texture_layers_ffi(self.handle).to_int()
+}
+
+///|
+pub fn Texture::write_subregion(
+  self : Texture,
+  x : Int,
+  y : Int,
+  w : Int,
+  h : Int,
+  data : Bytes,
+  mip_level? : Int = 0,
+  array_layer? : Int = 0,
+) -> Unit raise WgpuError {
+  if texture_write_subregion_ffi(
+    self.handle,
+    x,
+    y,
+    w,
+    h,
+    mip_level,
+    array_layer,
+    data,
+    data.length(),
+  ) ==
+    0 {
+    raise WgpuError::TextureFailed(last_error())
+  }
+}
+
+///|
+pub fn Texture::readback_mip(
+  self : Texture,
+  device : Device,
+  format : TextureFormat,
+  mip_level? : Int = 0,
+  array_layer? : Int = 0,
+) -> Bytes raise WgpuError {
+  let mw_raw = self.width() >> mip_level
+  let mh_raw = self.height() >> mip_level
+  let mw = if mw_raw > 0 { mw_raw } else { 1 }
+  let mh = if mh_raw > 0 { mh_raw } else { 1 }
+  let total = mw * mh * format.texel_bytes()
+  let out = Bytes::makei(total, fn(_i) { (0 : Byte) })
+  if texture_readback_mip_ffi(
+    device.handle,
+    self.handle,
+    mip_level,
+    array_layer,
+    out,
+    total,
+  ) ==
+    0 {
+    raise WgpuError::ReadbackFailed(last_error())
+  }
+  out
+}
+
+///|
 pub fn Texture::readback(
   self : Texture,
   device : Device,
 ) -> Bytes raise WgpuError {
-  let total = self.width() * self.height() * 4
-  let out = Bytes::makei(total, fn(_i) { (0 : Byte) })
-  if texture_readback_ffi(device.handle, self.handle, out, total) == 0 {
-    raise WgpuError::ReadbackFailed(last_error())
-  }
-  out
+  self.readback_mip(device, TextureFormat::RGBA8)
 }
 
 ///|
@@ -619,20 +1165,24 @@ pub struct Sampler {
 }
 
 ///|
-pub fn Device::create_sampler(
+pub fn Device::create_sampler_ex(
   self : Device,
   desc? : SamplerDesc = SamplerDesc::new(),
+  clamp_to_border? : Bool = false,
+  border_color? : BorderColor = BorderColor::TransparentBlack,
 ) -> Sampler raise WgpuError {
   let compare = match desc.compare {
     Some(op) => op.code()
     None => -1
   }
-  let handle = sampler_create_ffi(
+  let addr_code = if clamp_to_border { 2 } else { desc.address.code() }
+  let handle = sampler_create_ex_ffi(
     self.handle,
     desc.mag.code(),
     desc.min.code(),
     desc.mipmap.code(),
-    desc.address.code(),
+    addr_code,
+    border_color.code(),
     desc.min_lod,
     desc.max_lod,
     desc.anisotropy,
@@ -642,6 +1192,14 @@ pub fn Device::create_sampler(
     raise WgpuError::DeviceFailed(last_error())
   }
   { handle, }
+}
+
+///|
+pub fn Device::create_sampler(
+  self : Device,
+  desc? : SamplerDesc = SamplerDesc::new(),
+) -> Sampler raise WgpuError {
+  self.create_sampler_ex(desc~)
 }
 
 ///|
@@ -710,8 +1268,57 @@ pub fn Buffer::write_floats(
 }
 
 ///|
+pub fn Buffer::readback(
+  self : Buffer,
+  device : Device,
+) -> Bytes raise WgpuError {
+  let n = self.size()
+  let out = Bytes::makei(n, fn(_i) { (0 : Byte) })
+  if buffer_readback_ffi(device.handle, self.handle, out, n) == 0 {
+    raise WgpuError::ReadbackFailed(last_error())
+  }
+  out
+}
+
+///|
 pub fn Buffer::destroy(self : Buffer) -> Unit {
   buffer_destroy_ffi(self.handle)
+}
+
+// ---------------------------------------------------------------------------
+// Timestamp query pools
+// ---------------------------------------------------------------------------
+
+///|
+pub struct QueryPool {
+  priv handle : UInt64
+  priv count : Int
+}
+
+///|
+pub fn Device::create_query_pool(
+  self : Device,
+  count : Int,
+) -> QueryPool raise WgpuError {
+  let handle = query_pool_create_ffi(self.handle, count)
+  if handle == (0 : UInt64) {
+    raise WgpuError::DeviceFailed(last_error())
+  }
+  { handle, count }
+}
+
+///|
+pub fn QueryPool::resolve_ns(self : QueryPool) -> FixedArray[Double] raise WgpuError {
+  let out = FixedArray::make(self.count, 0.0)
+  if query_pool_resolve_ns_ffi(self.handle, out, self.count) == 0 {
+    raise WgpuError::ReadbackFailed(last_error())
+  }
+  out
+}
+
+///|
+pub fn QueryPool::destroy(self : QueryPool) -> Unit {
+  query_pool_destroy_ffi(self.handle)
 }
 
 // ---------------------------------------------------------------------------
@@ -790,6 +1397,32 @@ pub fn BindGroup::destroy(self : BindGroup) -> Unit {
 // ---------------------------------------------------------------------------
 
 ///|
+pub(all) struct ColorAttachmentDesc {
+  texture : Texture
+  resolve : Texture?
+  load_op : LoadOp
+  store_op : StoreOp
+  r : Double
+  g : Double
+  b : Double
+  a : Double
+  mip_level : Int
+  array_layer : Int
+}
+
+///|
+pub(all) struct DepthAttachmentDesc {
+  texture : Texture
+  depth_load_op : LoadOp
+  depth_store_op : StoreOp
+  depth_clear : Double
+  stencil_load_op : LoadOp
+  stencil_store_op : StoreOp
+  stencil_clear : Int
+  mip_level : Int
+}
+
+///|
 pub struct CommandList {
   priv handle : UInt64
 }
@@ -806,6 +1439,62 @@ pub fn Device::create_command_list(
 }
 
 ///|
+pub fn CommandList::begin_pass_ex(
+  self : CommandList,
+  colors : Array[ColorAttachmentDesc],
+  depth? : DepthAttachmentDesc,
+) -> Unit raise WgpuError {
+  let ccount = colors.length()
+  let ctexs = FixedArray::make(ccount, (0 : UInt64))
+  let rtexs = FixedArray::make(ccount, (0 : UInt64))
+  let cops = FixedArray::make(ccount * 4, 0)
+  let cclrs = FixedArray::make(ccount * 4, 0.0)
+  for i = 0; i < ccount; i = i + 1 {
+    let c = colors[i]
+    ctexs[i] = c.texture.handle
+    rtexs[i] = match c.resolve {
+      Some(rt) => rt.handle
+      None => (0 : UInt64)
+    }
+    cops[i * 4] = c.load_op.code()
+    cops[i * 4 + 1] = c.store_op.code()
+    cops[i * 4 + 2] = c.mip_level
+    cops[i * 4 + 3] = c.array_layer
+    cclrs[i * 4] = c.r
+    cclrs[i * 4 + 1] = c.g
+    cclrs[i * 4 + 2] = c.b
+    cclrs[i * 4 + 3] = c.a
+  }
+  let dops = FixedArray::make(6, 0)
+  let (dtex, dclear) = match depth {
+    Some(d) => {
+      dops[0] = d.depth_load_op.code()
+      dops[1] = d.depth_store_op.code()
+      dops[2] = d.stencil_load_op.code()
+      dops[3] = d.stencil_store_op.code()
+      dops[4] = d.stencil_clear
+      dops[5] = d.mip_level
+      (d.texture.handle, d.depth_clear)
+    }
+    None => ((0 : UInt64), 1.0)
+  }
+  if cmd_begin_pass_ex_ffi(
+    self.handle,
+    ccount,
+    ctexs,
+    rtexs,
+    cops,
+    cclrs,
+    dtex,
+    dops,
+    dclear,
+  ) ==
+    0 {
+    raise WgpuError::CommandFailed(last_error())
+  }
+}
+
+///|
 pub fn CommandList::begin_pass(
   self : CommandList,
   target : Texture,
@@ -819,29 +1508,34 @@ pub fn CommandList::begin_pass(
   depth_clear? : Double = 1.0,
   resolve? : Texture? = None,
 ) -> Unit raise WgpuError {
-  let depth_handle = match depth {
-    Some(texture) => texture.handle
-    None => (0 : UInt64)
-  }
-  let resolve_handle = match resolve {
-    Some(texture) => texture.handle
-    None => (0 : UInt64)
-  }
-  if cmd_begin_pass_ffi(
-    self.handle,
-    target.handle,
-    load_op.code(),
+  let color : ColorAttachmentDesc = {
+    texture: target,
+    resolve,
+    load_op,
+    store_op: StoreOp::Store,
     r,
     g,
     b,
     a,
-    depth_handle,
-    depth_load_op.code(),
-    depth_clear,
-    resolve_handle,
-  ) ==
-    0 {
-    raise WgpuError::CommandFailed(last_error())
+    mip_level: 0,
+    array_layer: 0,
+  }
+  match depth {
+    Some(dtex) =>
+      self.begin_pass_ex(
+        [color],
+        depth={
+          texture: dtex,
+          depth_load_op,
+          depth_store_op: StoreOp::Store,
+          depth_clear,
+          stencil_load_op: LoadOp::Clear,
+          stencil_store_op: StoreOp::Discard,
+          stencil_clear: 0,
+          mip_level: 0,
+        },
+      )
+    None => self.begin_pass_ex([color])
   }
 }
 
@@ -854,12 +1548,116 @@ pub fn CommandList::set_pipeline(
 }
 
 ///|
+pub fn CommandList::set_viewport(
+  self : CommandList,
+  x : Float,
+  y : Float,
+  w : Float,
+  h : Float,
+  min_depth? : Float = (0.0 : Float),
+  max_depth? : Float = (1.0 : Float),
+) -> Unit {
+  cmd_set_viewport_ffi(self.handle, x, y, w, h, min_depth, max_depth)
+}
+
+///|
+pub fn CommandList::set_scissor(
+  self : CommandList,
+  x : Int,
+  y : Int,
+  w : Int,
+  h : Int,
+) -> Unit {
+  cmd_set_scissor_ffi(self.handle, x, y, w, h)
+}
+
+///|
+pub fn CommandList::set_stencil_reference(
+  self : CommandList,
+  reference : Int,
+) -> Unit {
+  cmd_set_stencil_reference_ffi(self.handle, reference)
+}
+
+///|
 pub fn CommandList::draw(
   self : CommandList,
   vertices : Int,
   instances? : Int = 1,
+  first_vertex? : Int = 0,
+  first_instance? : Int = 0,
 ) -> Unit {
-  cmd_draw_ffi(self.handle, vertices, instances)
+  cmd_draw_full_ffi(self.handle, vertices, instances, first_vertex, first_instance)
+}
+
+///|
+pub fn CommandList::draw_indirect(
+  self : CommandList,
+  buffer : Buffer,
+  offset : Int,
+  draw_count? : Int = 1,
+  stride? : Int = 16,
+) -> Unit {
+  cmd_draw_indirect_ffi(self.handle, buffer.handle, offset, draw_count, stride)
+}
+
+///|
+pub fn CommandList::draw_indexed_indirect(
+  self : CommandList,
+  buffer : Buffer,
+  offset : Int,
+  draw_count? : Int = 1,
+  stride? : Int = 20,
+) -> Unit {
+  cmd_draw_indexed_indirect_ffi(
+    self.handle,
+    buffer.handle,
+    offset,
+    draw_count,
+    stride,
+  )
+}
+
+///|
+pub fn CommandList::draw_indirect_count(
+  self : CommandList,
+  buffer : Buffer,
+  offset : Int,
+  count_buffer : Buffer,
+  count_offset : Int,
+  max_count : Int,
+  stride? : Int = 16,
+) -> Unit {
+  cmd_draw_indirect_count_ffi(
+    self.handle,
+    buffer.handle,
+    offset,
+    count_buffer.handle,
+    count_offset,
+    max_count,
+    stride,
+  )
+}
+
+///|
+pub fn CommandList::draw_indexed_indirect_count(
+  self : CommandList,
+  buffer : Buffer,
+  offset : Int,
+  count_buffer : Buffer,
+  count_offset : Int,
+  max_count : Int,
+  stride? : Int = 20,
+) -> Unit {
+  cmd_draw_indexed_indirect_count_ffi(
+    self.handle,
+    buffer.handle,
+    offset,
+    count_buffer.handle,
+    count_offset,
+    max_count,
+    stride,
+  )
 }
 
 ///|
@@ -869,6 +1667,17 @@ pub fn CommandList::set_bind_group(
   group : BindGroup,
 ) -> Unit raise WgpuError {
   if cmd_set_bind_group_ffi(self.handle, index, group.handle) == 0 {
+    raise WgpuError::CommandFailed(last_error())
+  }
+}
+
+///|
+pub fn CommandList::set_bindless(
+  self : CommandList,
+  group_index : Int,
+  heap : BindlessHeap,
+) -> Unit raise WgpuError {
+  if cmd_set_bindless_ffi(self.handle, group_index, heap.handle) == 0 {
     raise WgpuError::CommandFailed(last_error())
   }
 }
@@ -926,6 +1735,87 @@ pub fn CommandList::end_pass(self : CommandList) -> Unit raise WgpuError {
   if cmd_end_pass_ffi(self.handle) == 0 {
     raise WgpuError::CommandFailed(last_error())
   }
+}
+
+///|
+pub fn CommandList::begin_compute_pass(self : CommandList) -> Unit raise WgpuError {
+  if cmd_begin_compute_pass_ffi(self.handle) == 0 {
+    raise WgpuError::CommandFailed(last_error())
+  }
+}
+
+///|
+pub fn CommandList::end_compute_pass(self : CommandList) -> Unit {
+  cmd_end_compute_pass_ffi(self.handle)
+}
+
+///|
+pub fn CommandList::set_compute_pipeline(
+  self : CommandList,
+  pipeline : Pipeline,
+) -> Unit {
+  cmd_compute_set_pipeline_ffi(self.handle, pipeline.handle)
+}
+
+///|
+pub fn CommandList::set_compute_bind_group(
+  self : CommandList,
+  index : Int,
+  group : BindGroup,
+) -> Unit raise WgpuError {
+  if cmd_compute_set_bind_group_ffi(self.handle, index, group.handle) == 0 {
+    raise WgpuError::CommandFailed(last_error())
+  }
+}
+
+///|
+pub fn CommandList::dispatch(
+  self : CommandList,
+  x : Int,
+  y : Int,
+  z : Int,
+) -> Unit {
+  cmd_dispatch_ffi(self.handle, x, y, z)
+}
+
+///|
+pub fn CommandList::dispatch_indirect(
+  self : CommandList,
+  buffer : Buffer,
+  offset : Int,
+) -> Unit {
+  cmd_dispatch_indirect_ffi(self.handle, buffer.handle, offset)
+}
+
+///|
+pub fn CommandList::copy_buffer(
+  self : CommandList,
+  src : Buffer,
+  dst : Buffer,
+  size : Int,
+  src_offset? : Int = 0,
+  dst_offset? : Int = 0,
+) -> Unit raise WgpuError {
+  if cmd_copy_buffer_ffi(
+    self.handle,
+    src.handle,
+    src_offset,
+    dst.handle,
+    dst_offset,
+    size,
+  ) ==
+    0 {
+    raise WgpuError::CommandFailed(last_error())
+  }
+}
+
+///|
+pub fn CommandList::write_timestamp(
+  self : CommandList,
+  pool : QueryPool,
+  index : Int,
+) -> Bool {
+  cmd_write_timestamp_ffi(self.handle, pool.handle, index) != 0
 }
 
 ///|

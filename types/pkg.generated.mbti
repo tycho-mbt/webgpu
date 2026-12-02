@@ -48,6 +48,7 @@ pub(all) enum BlendFactor {
   DstAlpha
   OneMinusDstAlpha
 }
+pub fn BlendFactor::code(Self) -> Int32
 pub fn BlendFactor::wgpu_name(Self) -> String
 
 #derive(Eq, @debug.Debug)
@@ -58,6 +59,7 @@ pub(all) enum BlendOp {
   Min
   Max
 }
+pub fn BlendOp::code(Self) -> Int32
 pub fn BlendOp::wgpu_name(Self) -> String
 
 pub(all) struct BlendState {
@@ -68,6 +70,14 @@ pub(all) struct BlendState {
   dst_alpha : BlendFactor
   alpha_op : BlendOp
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) enum BorderColor {
+  TransparentBlack
+  OpaqueBlack
+  OpaqueWhite
+}
+pub fn BorderColor::code(Self) -> Int32
 
 #derive(Eq, @debug.Debug)
 pub(all) struct BufferUsage {
@@ -106,6 +116,7 @@ pub(all) enum CullMode {
   Front
   Back
 }
+pub fn CullMode::code(Self) -> Int32
 pub fn CullMode::wgpu_name(Self) -> String
 
 pub(all) struct DepthStencilState {
@@ -130,6 +141,7 @@ pub(all) enum FrontFace {
   CounterClockwise
   Clockwise
 }
+pub fn FrontFace::code(Self) -> Int32
 pub fn FrontFace::wgpu_name(Self) -> String
 
 #derive(Eq, @debug.Debug)
@@ -194,6 +206,7 @@ pub(all) enum StencilOp {
   IncrementAndWrap
   DecrementAndWrap
 }
+pub fn StencilOp::code(Self) -> Int32
 pub fn StencilOp::wgpu_name(Self) -> String
 
 pub(all) struct StencilState {

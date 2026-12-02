@@ -33,26 +33,89 @@ pub struct BindGroup {
 }
 pub fn BindGroup::destroy(Self) -> Unit
 
+pub(all) struct BindGroupLayoutEntryDesc {
+  binding : Int32
+  kind : Int32
+  visibility : Int32
+  extra : Int32
+}
+
+pub struct BindlessHeap {
+  // private fields
+}
+pub fn BindlessHeap::destroy(Self) -> Unit
+pub fn BindlessHeap::register(Self, Texture, Sampler) -> Int32 raise @types.WgpuError
+pub fn BindlessHeap::unregister(Self, Int32) -> Unit
+
 pub struct Buffer {
   // private fields
 }
 pub fn Buffer::destroy(Self) -> Unit
+pub fn Buffer::readback(Self, Device) -> Bytes raise @types.WgpuError
 pub fn Buffer::size(Self) -> Int32
 pub fn Buffer::write(Self, Bytes, offset? : Int32) -> Unit raise @types.WgpuError
 pub fn Buffer::write_floats(Self, FixedArray[Float], offset? : Int32) -> Unit raise @types.WgpuError
 
+pub(all) struct ColorAttachmentDesc {
+  texture : Texture
+  resolve : Texture?
+  load_op : @types.LoadOp
+  store_op : @types.StoreOp
+  r : Double
+  g : Double
+  b : Double
+  a : Double
+  mip_level : Int32
+  array_layer : Int32
+}
+
+pub(all) struct ColorTargetDesc {
+  format : @types.TextureFormat
+  write : Bool
+  blend : @types.BlendState?
+}
+pub fn ColorTargetDesc::new(@types.TextureFormat, write? : Bool, blend? : @types.BlendState) -> Self
+
 pub struct CommandList {
   // private fields
 }
+pub fn CommandList::begin_compute_pass(Self) -> Unit raise @types.WgpuError
 pub fn CommandList::begin_pass(Self, Texture, load_op? : @types.LoadOp, r? : Double, g? : Double, b? : Double, a? : Double, depth? : Texture?, depth_load_op? : @types.LoadOp, depth_clear? : Double, resolve? : Texture?) -> Unit raise @types.WgpuError
+pub fn CommandList::begin_pass_ex(Self, Array[ColorAttachmentDesc], depth? : DepthAttachmentDesc) -> Unit raise @types.WgpuError
+pub fn CommandList::copy_buffer(Self, Buffer, Buffer, Int32, src_offset? : Int32, dst_offset? : Int32) -> Unit raise @types.WgpuError
 pub fn CommandList::destroy(Self) -> Unit
-pub fn CommandList::draw(Self, Int32, instances? : Int32) -> Unit
+pub fn CommandList::dispatch(Self, Int32, Int32, Int32) -> Unit
+pub fn CommandList::dispatch_indirect(Self, Buffer, Int32) -> Unit
+pub fn CommandList::draw(Self, Int32, instances? : Int32, first_vertex? : Int32, first_instance? : Int32) -> Unit
 pub fn CommandList::draw_indexed(Self, Int32, instances? : Int32, first_index? : Int32, base_vertex? : Int32, first_instance? : Int32) -> Unit
+pub fn CommandList::draw_indexed_indirect(Self, Buffer, Int32, draw_count? : Int32, stride? : Int32) -> Unit
+pub fn CommandList::draw_indexed_indirect_count(Self, Buffer, Int32, Buffer, Int32, Int32, stride? : Int32) -> Unit
+pub fn CommandList::draw_indirect(Self, Buffer, Int32, draw_count? : Int32, stride? : Int32) -> Unit
+pub fn CommandList::draw_indirect_count(Self, Buffer, Int32, Buffer, Int32, Int32, stride? : Int32) -> Unit
+pub fn CommandList::end_compute_pass(Self) -> Unit
 pub fn CommandList::end_pass(Self) -> Unit raise @types.WgpuError
 pub fn CommandList::set_bind_group(Self, Int32, BindGroup) -> Unit raise @types.WgpuError
+pub fn CommandList::set_bindless(Self, Int32, BindlessHeap) -> Unit raise @types.WgpuError
+pub fn CommandList::set_compute_bind_group(Self, Int32, BindGroup) -> Unit raise @types.WgpuError
+pub fn CommandList::set_compute_pipeline(Self, Pipeline) -> Unit
 pub fn CommandList::set_index(Self, Buffer, @types.IndexFormat, offset? : Int32, size? : Int32) -> Unit raise @types.WgpuError
 pub fn CommandList::set_pipeline(Self, Pipeline) -> Unit
+pub fn CommandList::set_scissor(Self, Int32, Int32, Int32, Int32) -> Unit
+pub fn CommandList::set_stencil_reference(Self, Int32) -> Unit
 pub fn CommandList::set_vertex(Self, Int32, Buffer, offset? : Int32) -> Unit raise @types.WgpuError
+pub fn CommandList::set_viewport(Self, Float, Float, Float, Float, min_depth? : Float, max_depth? : Float) -> Unit
+pub fn CommandList::write_timestamp(Self, QueryPool, Int32) -> Bool
+
+pub(all) struct DepthAttachmentDesc {
+  texture : Texture
+  depth_load_op : @types.LoadOp
+  depth_store_op : @types.StoreOp
+  depth_clear : Double
+  stencil_load_op : @types.LoadOp
+  stencil_store_op : @types.StoreOp
+  stencil_clear : Int32
+  mip_level : Int32
+}
 
 pub struct Device {
   // private fields
@@ -60,19 +123,34 @@ pub struct Device {
 pub fn Device::adapter_name(Self) -> String
 pub fn Device::backend_type(Self) -> Int32
 pub fn Device::create(String, validation? : Bool) -> Self raise @types.WgpuError
+pub fn Device::create_bindless_heap(Self, Int32) -> BindlessHeap raise @types.WgpuError
 pub fn Device::create_buffer(Self, Int32, usage? : @types.BufferUsage) -> Buffer raise @types.WgpuError
 pub fn Device::create_command_list(Self) -> CommandList raise @types.WgpuError
+pub fn Device::create_compute_pipeline(Self, Shader, entry? : String, bgl0? : Array[BindGroupLayoutEntryDesc]) -> Pipeline raise @types.WgpuError
+pub fn Device::create_query_pool(Self, Int32) -> QueryPool raise @types.WgpuError
 pub fn Device::create_render_pipeline(Self, Shader, Shader?, vs_entry? : String, fs_entry? : String, format? : @types.TextureFormat, topology? : @types.Topology, vertex_layouts? : Array[@types.VertexBufferLayout], samples? : Int32, depth_format? : @types.TextureFormat?, depth_write? : Bool, depth_compare? : @types.CompareOp, depth_bias? : Int32, depth_bias_slope? : Double) -> Pipeline raise @types.WgpuError
+pub fn Device::create_render_pipeline_ex(Self, Shader, Shader?, vs_entry? : String, fs_entry? : String, color_targets? : Array[ColorTargetDesc], topology? : @types.Topology, cull_mode? : @types.CullMode, front_face? : @types.FrontFace, vertex_layouts? : Array[@types.VertexBufferLayout], samples? : Int32, depth_stencil? : @types.DepthStencilState, bgl0? : Array[BindGroupLayoutEntryDesc], bindless? : BindlessHeap) -> Pipeline raise @types.WgpuError
 pub fn Device::create_sampler(Self, desc? : @types.SamplerDesc) -> Sampler raise @types.WgpuError
+pub fn Device::create_sampler_ex(Self, desc? : @types.SamplerDesc, clamp_to_border? : Bool, border_color? : @types.BorderColor) -> Sampler raise @types.WgpuError
 pub fn Device::create_shader(Self, String) -> Shader raise @types.WgpuError
 pub fn Device::create_shader_from_words(Self, FixedArray[UInt32]) -> Shader raise @types.WgpuError
 pub fn Device::create_texture(Self, Int32, Int32, format? : @types.TextureFormat, usage? : @types.TextureUsage, samples? : Int32) -> Texture raise @types.WgpuError
+pub fn Device::create_texture_ex(Self, Int32, Int32, layers? : Int32, mip_levels? : Int32, is_cubemap? : Bool, format? : @types.TextureFormat, usage? : @types.TextureUsage, samples? : Int32) -> Texture raise @types.WgpuError
 pub fn Device::create_texture_with_data(Self, Int32, Int32, format? : @types.TextureFormat, usage? : @types.TextureUsage, data? : Bytes) -> Texture raise @types.WgpuError
 pub fn Device::destroy(Self) -> Unit
+pub fn Device::is_discrete(Self) -> Bool
 pub fn Device::is_lost(Self) -> Bool
+pub fn Device::max_texture_array_layers(Self) -> Int32
 pub fn Device::max_texture_dimension_2d(Self) -> Int32
 pub fn Device::min_uniform_buffer_offset_alignment(Self) -> Int32
+pub fn Device::pop_error_scope(Self) -> Int32
+pub fn Device::push_error_scope(Self, filter? : Int32) -> Unit
 pub fn Device::submit(Self, CommandList) -> Unit raise @types.WgpuError
+pub fn Device::supports_bindless(Self) -> Bool
+pub fn Device::supports_clamp_to_border(Self) -> Bool
+pub fn Device::supports_indirect_first_instance(Self) -> Bool
+pub fn Device::supports_multi_draw_indirect_count(Self) -> Bool
+pub fn Device::supports_timestamp_query(Self) -> Bool
 pub fn Device::validation_errors(Self) -> Int32
 pub fn Device::wait_idle(Self) -> Bool
 
@@ -81,6 +159,12 @@ pub struct Pipeline {
 }
 pub fn Pipeline::create_bind_group(Self, Array[BindEntry]) -> BindGroup raise @types.WgpuError
 pub fn Pipeline::destroy(Self) -> Unit
+
+pub struct QueryPool {
+  // private fields
+}
+pub fn QueryPool::destroy(Self) -> Unit
+pub fn QueryPool::resolve_ns(Self) -> FixedArray[Double] raise @types.WgpuError
 
 pub struct Sampler {
   // private fields
@@ -107,8 +191,12 @@ pub struct Texture {
 }
 pub fn Texture::destroy(Self) -> Unit
 pub fn Texture::height(Self) -> Int32
+pub fn Texture::layers(Self) -> Int32
+pub fn Texture::mip_levels(Self) -> Int32
 pub fn Texture::readback(Self, Device) -> Bytes raise @types.WgpuError
+pub fn Texture::readback_mip(Self, Device, @types.TextureFormat, mip_level? : Int32, array_layer? : Int32) -> Bytes raise @types.WgpuError
 pub fn Texture::width(Self) -> Int32
+pub fn Texture::write_subregion(Self, Int32, Int32, Int32, Int32, Bytes, mip_level? : Int32, array_layer? : Int32) -> Unit raise @types.WgpuError
 
 // Type aliases
 pub using @types {type AddressMode}
@@ -118,6 +206,8 @@ pub using @types {type BlendFactor}
 pub using @types {type BlendOp}
 
 pub using @types {type BlendState}
+
+pub using @types {type BorderColor}
 
 pub using @types {type BufferUsage}
 

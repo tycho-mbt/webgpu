@@ -182,6 +182,15 @@ pub(all) enum CullMode {
 }
 
 ///|
+pub fn CullMode::code(self : CullMode) -> Int {
+  match self {
+    None => 0
+    Front => 1
+    Back => 2
+  }
+}
+
+///|
 pub fn CullMode::wgpu_name(self : CullMode) -> String {
   match self {
     None => "none"
@@ -195,6 +204,14 @@ pub fn CullMode::wgpu_name(self : CullMode) -> String {
 pub(all) enum FrontFace {
   CounterClockwise
   Clockwise
+}
+
+///|
+pub fn FrontFace::code(self : FrontFace) -> Int {
+  match self {
+    CounterClockwise => 0
+    Clockwise => 1
+  }
 }
 
 ///|
@@ -607,6 +624,22 @@ pub(all) enum BlendFactor {
 }
 
 ///|
+pub fn BlendFactor::code(self : BlendFactor) -> Int {
+  match self {
+    Zero => 0
+    One => 1
+    SrcColor => 2
+    OneMinusSrcColor => 3
+    DstColor => 4
+    OneMinusDstColor => 5
+    SrcAlpha => 6
+    OneMinusSrcAlpha => 7
+    DstAlpha => 8
+    OneMinusDstAlpha => 9
+  }
+}
+
+///|
 pub fn BlendFactor::wgpu_name(self : BlendFactor) -> String {
   match self {
     Zero => "zero"
@@ -630,6 +663,17 @@ pub(all) enum BlendOp {
   ReverseSubtract
   Min
   Max
+}
+
+///|
+pub fn BlendOp::code(self : BlendOp) -> Int {
+  match self {
+    Add => 0
+    Subtract => 1
+    ReverseSubtract => 2
+    Min => 3
+    Max => 4
+  }
 }
 
 ///|
@@ -667,6 +711,20 @@ pub(all) enum StencilOp {
 }
 
 ///|
+pub fn StencilOp::code(self : StencilOp) -> Int {
+  match self {
+    Keep => 0
+    Zero => 1
+    Replace => 2
+    IncrementAndClamp => 3
+    DecrementAndClamp => 4
+    Invert => 5
+    IncrementAndWrap => 6
+    DecrementAndWrap => 7
+  }
+}
+
+///|
 pub fn StencilOp::wgpu_name(self : StencilOp) -> String {
   match self {
     Keep => "keep"
@@ -677,6 +735,23 @@ pub fn StencilOp::wgpu_name(self : StencilOp) -> String {
     Invert => "invert"
     IncrementAndWrap => "increment-wrap"
     DecrementAndWrap => "decrement-wrap"
+  }
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) enum BorderColor {
+  TransparentBlack
+  OpaqueBlack
+  OpaqueWhite
+}
+
+///|
+pub fn BorderColor::code(self : BorderColor) -> Int {
+  match self {
+    TransparentBlack => 0
+    OpaqueBlack => 1
+    OpaqueWhite => 2
   }
 }
 
