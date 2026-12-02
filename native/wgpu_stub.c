@@ -3248,7 +3248,9 @@ typedef struct TychoWgpuSurface {
   int32_t width;
   int32_t height;
   int32_t format;
+  int32_t present_mode;
   int32_t copy_src;
+  int32_t has_surface_frame;
 } TychoWgpuSurface;
 
 static TychoWgpuSurface *tycho_as_surface(uint64_t p) {
@@ -3401,6 +3403,7 @@ MOONBIT_FFI_EXPORT int32_t tycho_wgpu_surface_configure(uint64_t surf_p, uint64_
   s->width = width;
   s->height = height;
   s->format = format_code;
+  s->present_mode = present_mode;
   s->copy_src = copy_src;
   return 1;
 }
@@ -3412,8 +3415,25 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_surface_acquire(uint64_t surf_p, uint64_t
   TychoWgpuTexture *tex;
 
   if (!s || !st) return 0;
+  s->has_surface_frame = 0;
   memset(&frame, 0, sizeof frame);
   g_api.SurfaceGetCurrentTexture(s->handle, &frame);
+  if (frame.status == WGPUSurfaceGetCurrentTextureStatus_Outdated ||
+      frame.status == WGPUSurfaceGetCurrentTextureStatus_Lost) {
+    if (tycho_wgpu_surface_configure(
+          surf_p, dev_p, s->width, s->height, s->format, s->present_mode, s->copy_src)) {
+      memset(&frame, 0, sizeof frame);
+      g_api.SurfaceGetCurrentTexture(s->handle, &frame);
+    }
+  }
+  if ((uint32_t)frame.status == (uint32_t)WGPUSurfaceGetCurrentTextureStatus_Occluded ||
+      frame.status == WGPUSurfaceGetCurrentTextureStatus_Timeout) {
+    // Headless / occluded display session (e.g. macOS CI where CAMetalLayer has
+    // no active display drawable): render into a matching GPU offscreen target so
+    // rendering and swapchain readback stay real while skipping SurfacePresent.
+    return tycho_wgpu_texture_create_ex(
+      dev_p, s->width, s->height, 1, 1, 0, s->format, 1 | 2 | 4 | 8, 1);
+  }
   if (frame.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
       frame.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
     tycho_set_error(
@@ -3427,6 +3447,7 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_surface_acquire(uint64_t surf_p, uint64_t
     g_api.TextureRelease(frame.texture);
     return 0;
   }
+  s->has_surface_frame = 1;
   tex->magic = TYCHO_WGPU_TEXTURE_MAGIC;
   tex->device = st;
   tex->handle = frame.texture;
@@ -3444,6 +3465,8 @@ MOONBIT_FFI_EXPORT uint64_t tycho_wgpu_surface_acquire(uint64_t surf_p, uint64_t
 MOONBIT_FFI_EXPORT int32_t tycho_wgpu_surface_present(uint64_t surf_p) {
   TychoWgpuSurface *s = tycho_as_surface(surf_p);
   if (!s) return 0;
+  if (!s->has_surface_frame) return 1;
+  s->has_surface_frame = 0;
   if (g_api.SurfacePresent(s->handle) != WGPUStatus_Success) {
     tycho_set_error("wgpuSurfacePresent failed");
     return 0;
